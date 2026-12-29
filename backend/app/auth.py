@@ -1,3 +1,4 @@
+import asyncio
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -7,9 +8,17 @@ from typing import Literal, Optional
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, Response
 from passlib.context import CryptContext
+from sqlalchemy import literal_column, select
+from sqlalchemy.exc import IntegrityError
 
 from backend.app.api.errors import api_error
-from backend.app.db.database import sessions_collection, users_collection
+from backend.app.db.database import (
+    engine,
+    sessions,
+    sessions_collection,
+    users,
+    users_collection,
+)
 
 env_path = Path(__file__).resolve().parent / ".env"
 load_dotenv(dotenv_path=env_path)
@@ -69,19 +78,33 @@ async def create_session(user_id: str):
     return session_id, expires_at
 
 
+def _session_user(session_id):
+    # Match the indexed expression even for server-side prepared statements.
+    sid = (
+        literal_column("sessions.data->>'session_id'")
+        if engine.dialect.name == "postgresql"
+        else sessions.c.data["session_id"].as_string()
+    )
+    stmt = (
+        select(users.c._id, users.c.data)
+        .select_from(
+            sessions.join(users, sessions.c.data["user_id"].as_string() == users.c._id)
+        )
+        .where(
+            sid == session_id,
+            sessions.c.data["expires_at"].as_string() > utc_now().isoformat(),
+            users.c.data["is_active"].as_boolean().is_(True),
+        )
+    )
+    with engine.connect() as conn:
+        row = conn.execute(stmt).first()
+    return {**row.data, "_id": row._id} if row else None
+
+
 async def resolve_current_user(session_id: Optional[str]):
     if not session_id:
         return None
-
-    session = await sessions_collection.find_one(
-        {"session_id": session_id, "expires_at": {"$gt": utc_now()}},
-    )
-    if not session:
-        return None
-
-    user = await users_collection.find_one(
-        {"_id": session["user_id"], "is_active": True}
-    )
+    user = await asyncio.to_thread(_session_user, session_id)
     if not user:
         await sessions_collection.delete_one({"session_id": session_id})
         return None
@@ -146,6 +169,16 @@ require_editor_user = require_role(USER_ROLE_EDITOR, USER_ROLE_ADMIN)
 
 
 async def bootstrap_first_admin():
+    try:
+        return await _bootstrap()
+    except IntegrityError:
+        # Concurrent workers may attempt the same unique administrator login.
+        if await users_collection.find_one({"role": USER_ROLE_ADMIN}):
+            return False
+        raise
+
+
+async def _bootstrap():
     admin_exists = await users_collection.count_documents(
         {"role": USER_ROLE_ADMIN}, limit=1
     )

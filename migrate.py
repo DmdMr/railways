@@ -5,7 +5,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from backend.app.db.database import (
     activity,
@@ -30,6 +30,12 @@ def copy_data(source, target):
             for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         with target.begin() as conn:
+            if target.dialect.name == "postgresql":
+                conn.execute(
+                    text(
+                        "LOCK TABLE users, app_settings, wagon_journal, activity_logs, wagon_events, wagon_versions, sessions IN ACCESS EXCLUSIVE MODE"
+                    )
+                )
             for table in (
                 users,
                 settings,
@@ -55,6 +61,8 @@ def copy_data(source, target):
                 if conn.scalar(select(func.count()).select_from(table)) != count:
                     raise RuntimeError(table.name)
                 print(table.name, count)
+            if target.dialect.name == "postgresql":
+                conn.execute(text("ANALYZE wagon_journal"))
     finally:
         src.close()
 

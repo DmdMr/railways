@@ -1,4 +1,5 @@
 # Stage 2 · SQLite collaboration
+For PostgreSQL multi-worker deployment and current migration commands, see [STAGE25.md](STAGE25.md). The single-worker instructions below apply to SQLite.
 
 Run one Uvicorn worker on one host. All users must open the same server. Separate copies of the SQLite file or several workers will not share presence or change events. Do not put the SQLite database on a network share.
 
@@ -9,7 +10,7 @@ Stop the existing server. Use the project directory and activate the existing vi
     source .venv/bin/activate
     git status --short --branch
     git pull --ff-only origin feature/stage1-postgres
-    python -m pip install -r requirements.txt httpx
+    python -m pip install -r requirements-test.txt
     python smoke.py
     python live_smoke.py
 
@@ -18,7 +19,7 @@ Use the pull command above only on the feature/stage1-postgres branch. Both test
     python -c 'import sqlite3,time; from pathlib import Path; p=Path("backend/app/data/wagon_app.db").resolve(); src=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True); dest=sqlite3.connect(p.with_name("backup-"+str(time.time_ns())+".db")); src.backup(dest); dest.close(); src.close()'
     python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
-This address is for testing on the same machine. Refresh the browser cache after updating. For shared deployment use a reverse proxy with HTTPS, SSE buffering disabled and a read timeout above 35 seconds. The SSE endpoint is /api/wagon/live. A shared event transport and shared presence store are required before scaling to multiple workers, including PostgreSQL workers.
+This address is for testing on the same machine. Refresh the browser cache after updating. For shared deployment use a reverse proxy with HTTPS, SSE buffering disabled and a read timeout above 35 seconds. The SSE endpoint is /api/wagon/live. PostgreSQL workers share presence and journal changes from migration 002_workers onward.
 
 ## Manual checks
 

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from sqlalchemy import Integer, case, cast, func, union_all
+from sqlalchemy import Integer, case, cast, func, literal_column, union_all
 
 from .database import engine, journal
 from .pages import query_entries
@@ -21,6 +21,15 @@ def field(key):
 
 
 def totals():
+    if engine.dialect.name == "postgresql":
+        return (
+            func.count().label("total"),
+            func.count().filter(literal_column("schedule_ok")).label("schedOk"),
+            func.count().filter(literal_column("time_ok")).label("timeOk"),
+            func.coalesce(func.sum(literal_column("planned")), 0).label("planW"),
+            func.coalesce(func.sum(literal_column("actual")), 0).label("factW"),
+        )
+
     def amount(key):
         return func.coalesce(func.sum(cast(func.nullif(field(key), ""), Integer)), 0)
 
@@ -49,7 +58,12 @@ def tasks(allowed, station):
         count = conn.scalar(
             stmt.with_only_columns(func.count(), maintain_column_froms=True)
         )
-        active = stmt.where(func.trim(func.coalesce(field("end_at"), "")) == "")
+        empty = (
+            literal_column("btrim(coalesce(data->>'end_at','')) = ''")
+            if engine.dialect.name == "postgresql"
+            else func.trim(func.coalesce(field("end_at"), "")) == ""
+        )
+        active = stmt.where(empty)
         rows = conn.execute(
             active.order_by(day.desc(), start.desc(), journal.c._id.desc())
         )

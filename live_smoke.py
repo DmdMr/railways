@@ -22,10 +22,12 @@ def receive(lines, predicate):
     raise AssertionError("SSE stopped early")
 
 
-def exercise(address, password):
+def exercise(address, password, second_address=None):
     with (
         httpx.Client(base_url=address, trust_env=False, timeout=5) as a,
-        httpx.Client(base_url=address, trust_env=False, timeout=5) as b,
+        httpx.Client(
+            base_url=second_address or address, trust_env=False, timeout=8
+        ) as b,
     ):
         login = "/api/auth/login"
         path = "/api/wagon/entries"

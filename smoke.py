@@ -51,6 +51,7 @@ with TestClient(app) as c:
     assert c.get("/api/users").status_code == 200
     from concurrent.futures import ThreadPoolExecutor
     from io import BytesIO
+
     from openpyxl import Workbook
 
     book = Workbook()
@@ -81,7 +82,10 @@ with TestClient(app) as c:
     assert c.get(url, params={"station": "missing"}).json() == []
     assert c.get(url, params={"since": "2026-01-02"}).json() == []
     assert c.get(url, params={"limit": 10, "cursor": "bad"}).status_code == 422
-    assert c.get(url, params={"limit": 1001}).status_code == 422
+    from unittest import TestCase
+
+    with TestCase().assertLogs("backend.errors", level="WARNING"):
+        assert c.get(url, params={"limit": 1001}).status_code == 422
     from openpyxl import load_workbook
 
     filters = {

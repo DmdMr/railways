@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .api import errors, routes, wagon_routes
+from .api import errors, routes, wagon_routes, workers
 from .auth import bootstrap_first_admin
 from .db.database import engine, init_db
 
@@ -17,8 +17,11 @@ async def lifespan(app):
     init_db()
     logging.getLogger("uvicorn.error").info("Journal database %s", engine.dialect.name)
     await bootstrap_first_admin()
-    yield
-    engine.dispose()
+    try:
+        async with workers.shared_events():
+            yield
+    finally:
+        engine.dispose()
 
 
 app = FastAPI(title="Журнал вагонов", lifespan=lifespan)

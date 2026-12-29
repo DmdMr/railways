@@ -1,4 +1,4 @@
-"""One process only. Events invalidate authenticated reads, never carry row contents."""
+"""Station-scoped SSE. Events invalidate authenticated reads, never carry row contents."""
 
 import asyncio
 import json
@@ -8,6 +8,7 @@ from time import monotonic
 from fastapi.responses import StreamingResponse
 
 from backend.app.auth import resolve_current_user
+from backend.app.db.database import engine
 
 
 @dataclass(eq=False)
@@ -29,7 +30,25 @@ class Peer:
 peers = set()
 
 
+remote = []
+
+
+def set_remote(members):
+    global remote
+    if members == remote:
+        return
+    stations = {m[0] for m in members + remote}
+    remote = members
+    for station in stations:
+        presence_changed(station)
+
+
 def notify(stations):
+    if engine.dialect.name != "postgresql":
+        invalidate(stations)
+
+
+def invalidate(stations):
     for peer in peers:
         if peer.station in stations:
             peer.dirty = True
@@ -61,6 +80,11 @@ def presence(peer):
         users.add(other.user["username"])
         if other is not peer and other.editing:
             editors.append({"id": other.editing, "name": other.user["username"]})
+    for station, name, editing in remote:
+        if station == peer.station:
+            users.add(name)
+            if editing:
+                editors.append({"id": editing, "name": name})
     return {"users": sorted(users), "editors": editors}
 
 

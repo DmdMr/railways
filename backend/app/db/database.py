@@ -93,8 +93,9 @@ def init_db():
         from alembic.runtime.migration import MigrationContext
 
         with engine.connect() as conn:
-            if MigrationContext.configure(conn).get_current_revision() != "001_journal":
+            if MigrationContext.configure(conn).get_current_revision() != "002_workers":
                 raise RuntimeError("Run python -m alembic upgrade head first")
+        return
     metadata.create_all(engine)
     for t in metadata.tables.values():
         for index in t.indexes:

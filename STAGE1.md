@@ -1,8 +1,9 @@
 # Stage 1 rollout
+Current PostgreSQL procedure and benchmark details are in [STAGE25.md](STAGE25.md).
 
 Use a separate checkout and a test database first. Run commands from the repository root with the virtual environment active.
 
-    python -m pip install -r requirements.txt httpx
+    python -m pip install -r requirements-test.txt
     python smoke.py
 
 SQLite remains available without DATABASE_URL. No Alembic upgrade is needed for SQLite. smoke.py always uses a disposable SQLite file.
