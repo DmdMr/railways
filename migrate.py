@@ -16,6 +16,7 @@ from backend.app.db.database import (
     sessions,
     settings,
     users,
+    versions,
 )
 
 
@@ -29,11 +30,19 @@ def copy_data(source, target):
             for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         with target.begin() as conn:
-            for table in (users, settings, journal, activity, audit, sessions):
+            for table in (
+                users,
+                settings,
+                journal,
+                activity,
+                audit,
+                versions,
+                sessions,
+            ):
                 if conn.scalar(select(func.count()).select_from(table)):
                     raise RuntimeError(f"Непустая таблица {table.name}")
-            for table in (users, settings, journal, activity, audit):
-                if table is audit and table.name not in names:
+            for table in (users, settings, journal, activity, audit, versions):
+                if table in (audit, versions) and table.name not in names:
                     continue
                 cursor = src.execute(f'SELECT _id, data FROM "{table.name}"')
                 count = 0

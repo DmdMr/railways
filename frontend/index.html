@@ -6,6 +6,7 @@
   <title>Журнал учёта подачи и уборки вагонов</title>
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>" />
+  <link rel="stylesheet" href="/css/live.css" />
 </head>
 <body>
 
@@ -22,6 +23,7 @@
   </div>
     <div id="userPanel" class="top-right hidden">
     <button type="button" id="btnThemeToggle" class="secondary btn-sm" onclick="toggleTheme()" title="Переключить тему">☀️ Светлая</button>
+    <span id="liveStatus" role="status"></span>
     <span id="userInfo" class="account"></span>
     <button class="secondary btn-sm" onclick="logout()">Выйти</button>
   </div>
@@ -435,6 +437,7 @@
   </div>
 </div>
 
+<dialog id="versions" aria-label="История изменений"></dialog>
 <script type="module" src="/js/journal.js"></script>
 </body>
 </html>

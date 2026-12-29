@@ -1,3 +1,4 @@
+import {watch, editing, markRows, compareVersions} from "./live.js";
 import { api } from "./api.js";
 import { initAdmin } from "./admin.js";
 
@@ -120,6 +121,7 @@ window.selectStation = (st) => {
   populateStaticSelects();
   window.renderTable();
   setFeedbackStation(st);
+  watch(CURRENT_STATION, refreshLive);
 };
 
 
@@ -239,16 +241,28 @@ async function loadAll() {
   REFS = await api("/api/wagon/refs");
   renderStationTabs();
   populateStaticSelects();
+  watch(CURRENT_STATION, refreshLive);
   await loadPage();
 }
 
-async function loadPage(more = false) {
+let retryLive;
+function refreshLive() {
+  clearTimeout(retryLive);
+  if (!dataReady) {
+    if (activeRequest) retryLive = setTimeout(refreshLive, 800);
+    return;
+  }
+  loadPage(false, true);
+}
+
+async function loadPage(more = false, background = false) {
+  const previous = background ? ENTRIES : [];
   activeRequest?.abort();
   const request = activeRequest = new AbortController();
   const opts = {signal: request.signal};
   const bar = document.getElementById("tableLimitBar");
   dataReady = false;
-  if (!more) {
+  if (!more && !background) {
     ENTRIES = [];
     tasks = {items: [], count: 0};
     nextCursor = null;
@@ -258,10 +272,11 @@ async function loadPage(more = false) {
       document.getElementById(id)?.replaceChildren("—");
   }
   if (!CURRENT_STATION) {
+    activeRequest = null;
     bar.textContent = "Нет доступных станций";
     return;
   }
-  bar.textContent = "Загрузка…";
+  if (!background) bar.textContent = "Загрузка…";
   const params = journalParams();
   const page = new URLSearchParams(params);
   page.set("limit", "150");
@@ -273,14 +288,22 @@ async function loadPage(more = false) {
       more ? tasks : api("/api/wagon/open-tasks?" + new URLSearchParams({station: CURRENT_STATION}), opts)
     ]);
     if (activeRequest !== request) return;
-    const rows = new Map(ENTRIES.map(row => [row._id, row]));
+    // Re-read previously loaded pages so a remote edit does not collapse the table.
+    while (background && result.next_cursor && result.items.length < previous.length) {
+      page.set("cursor", result.next_cursor);
+      const extra = await api("/api/wagon/entries?" + page, opts);
+      if (activeRequest !== request) return;
+      result.items.push(...extra.items);
+      result.next_cursor = extra.next_cursor;
+    }
+    const rows = new Map((more ? ENTRIES : []).map(row => [row._id, row]));
     for (const row of result.items) rows.set(row._id, row);
     ENTRIES = [...rows.values()];
     nextCursor = result.next_cursor;
     summary = metrics;
     tasks = unfinished;
     dataReady = true;
-    drawJournal();
+    drawJournal(previous);
   } catch (err) {
     if (activeRequest !== request) return;
     bar.textContent = err.message + " ";
@@ -288,6 +311,8 @@ async function loadPage(more = false) {
     retry.textContent = "Повторить";
     retry.onclick = () => loadPage(more);
     bar.append(retry);
+  } finally {
+    if (activeRequest === request) activeRequest = null;
   }
 }
 
@@ -461,7 +486,7 @@ function getTaskDeadlineInfo(task) {
 
 
 
-function drawJournal() {
+function drawJournal(previous = []) {
   if (!dataReady) return;
   const isAdmin = CURRENT_USER?.role === "admin";
   const canEdit = canEditStation(CURRENT_STATION);
@@ -470,7 +495,7 @@ function drawJournal() {
   document.getElementById("btnAddRecord")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnImportExcel")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnExportCsv")?.classList.toggle("hidden", !canExport);
-  document.getElementById("thActions")?.classList.toggle("hidden", !canEdit);
+  document.getElementById("thActions")?.classList.remove("hidden");
 
   document.getElementById("btnExportXlsx").classList.toggle("hidden", !canExport);
   document.getElementById("stTotal").textContent = tasks.count;
@@ -483,7 +508,7 @@ function drawJournal() {
     let shouldChimeWarn = false;
     let shouldChimeUrgent = false;
         // Группируем открытые задачи по цехам
-    const wsCounts = {};
+    const wsCounts = Object.create(null);
     openTasks.forEach(t => {
       const w = t.workshop || "Без цеха";
       wsCounts[w] = (wsCounts[w] || 0) + 1;
@@ -499,20 +524,14 @@ function drawJournal() {
     if (wsTabsEl) {
       if (wsNames.length > 1) {
         wsTabsEl.classList.remove("hidden");
-        wsTabsEl.innerHTML = `
-          <span class="ws-subtabs-label">↳ Цех (${CURRENT_STATION}):</span>
-          <button type="button" class="ws-subtab ${ACTIVE_TASK_WS_FILTER === "ALL" ? "active" : ""}" onclick="selectActiveTaskWorkshop('ALL')">
-            Все цеха <span class="cnt">${openTasks.length}</span>
-          </button>
-          ${wsNames.map(w => {
-            const safeW = w.replace(/'/g, "\\'");
-            return `
-              <button type="button" class="ws-subtab ${ACTIVE_TASK_WS_FILTER === w ? "active" : ""}" onclick="selectActiveTaskWorkshop('${safeW}')">
-                ${w} <span class="cnt">${wsCounts[w]}</span>
-              </button>
-            `;
-          }).join("")}
-        `;
+        wsTabsEl.replaceChildren("Цех (" + CURRENT_STATION + ") ");
+        for (const name of ["ALL", ...wsNames]) {
+          const button = document.createElement("button");
+          button.className = "ws-subtab" + (ACTIVE_TASK_WS_FILTER === name ? " active" : "");
+          button.textContent = name === "ALL" ? "Все цеха " + openTasks.length : name + " " + wsCounts[name];
+          button.onclick = () => window.selectActiveTaskWorkshop(name);
+          wsTabsEl.append(button);
+        }
       } else {
         wsTabsEl.classList.add("hidden");
         wsTabsEl.innerHTML = "";
@@ -627,11 +646,11 @@ function drawJournal() {
 
     return `
       <tr>
-        ${canEdit ? `
-          <td class="sticky-col-left">
-            <button class="sm" data-edit="${index}">Изм.</button>
-            <button class="danger sm" data-remove="${index}">Удал.</button>
-          </td>` : ""}
+        <td class="sticky-col-left">
+          ${canEdit ? `<button class="sm" data-edit="${index}">Изм.</button>
+            <button class="danger sm" data-remove="${index}">Удал.</button>` : ""}
+          <button class="secondary sm" data-history="${index}">История</button>
+        </td>
         <td>${r.work_date}</td>
         <td><b>${r.workshop}</b></td>
         <td>${r.front}</td>
@@ -653,8 +672,10 @@ function drawJournal() {
       </tr>
     `;
   }).join("");
+  markRows(visibleRows, previous);
   tbody.onclick = event => {
     const action = event.target.closest("button")?.dataset;
+    if (action?.history !== undefined) compareVersions(visibleRows[action.history]._id, null, loadPage, false, canEdit);
     if (action?.edit !== undefined) window.openForm(visibleRows[action.edit]);
     if (action?.remove !== undefined) window.deleteRecord(visibleRows[action.remove]._id);
   };
@@ -789,6 +810,7 @@ window.updateFormPreview = () => {
 };
 
 window.openForm = (rec = null) => {
+  editing(rec?._id ?? null);
   document.getElementById("modalBackdrop").style.display = "flex";
   document.querySelectorAll("#modalBackdrop .field-invalid").forEach(el => {
     el.classList.remove("field-invalid", "field-shake");
@@ -832,6 +854,7 @@ window.openForm = (rec = null) => {
 };
 
 window.closeForm = () => {
+  editing(null);
   document.getElementById("modalBackdrop").style.display = "none";
 };
 
@@ -936,6 +959,7 @@ window.saveRecord = async () => {
     closeForm();
     await loadPage();
   } catch (e) {
+    if (e.status === 409 && editId) return compareVersions(editId, payload, loadPage);
     alert(e.message);
   }
 };
@@ -1063,15 +1087,19 @@ window.updateCloseTaskPreview = () => {
   grpReq.classList.toggle("hidden", res.wagonOk);
 };
 
-window.openFinishModal = (task) => {
+window.closeFinishModal = () => {
+  editing(null);
+  ACTIVE_CLOSE_TASK = null;
+  document.getElementById("closeTaskBackdrop").style.display = "none";
+};
+
+window.openFinishModal = (task, reviewing = false) => {
+  editing(task._id);
   ACTIVE_CLOSE_TASK = task;
   document.getElementById("closeTaskId").value = task._id;
   closeRevision = task.revision;
-  document.getElementById("closeTaskSummary").innerHTML = `
-    <div><b>Станция:</b> ${task.station} | <b>Цех:</b> ${task.workshop}</div>
-    <div><b>Фронт:</b> ${task.front} | <b>График:</b> ${task.schedule_time}</div>
-  `;
-
+  document.getElementById("closeTaskSummary").textContent =
+    [task.station, task.workshop, task.front, task.schedule_time].join(" · ");
 
   const now = new Date();
   const localNow = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -1084,23 +1112,17 @@ window.openFinishModal = (task) => {
   }
 
   setPickerValue("closeTaskStart", defaultStart);
-  setPickerValue("closeTaskEnd", localNow);
+  setPickerValue("closeTaskEnd", reviewing ? (task.end_at || "") : localNow);
 
   const planVal = Number(task.plan_wagons || 0);
   document.getElementById("closeTaskPlanW").value = planVal > 0 ? planVal : "";
-  document.getElementById("closeTaskFactW").value = task.fact_wagons > 0 ? task.fact_wagons : (planVal > 0 ? planVal : 0);
+  document.getElementById("closeTaskFactW").value = reviewing || task.fact_wagons > 0 ? task.fact_wagons : (planVal > 0 ? planVal : 0);
 
   const wtSelect = document.getElementById("closeTaskWagonType");
-  wtSelect.innerHTML = `<option value="">-- Выберите род ПС --</option>` +
-    (REFS.wagon_types || []).map(w => `<option value="${w}">${w}</option>`).join("");
+  fillSelect("closeTaskWagonType", REFS.wagon_types || [], "-- Выберите род ПС --");
   wtSelect.value = task.wagon_type || "";
-
-  const opts = `<option value="">-- Выберите причину --</option>` +
-    (REFS.reasons || []).map(r => `<option value="${r}">${r}</option>`).join("");
-
-  document.getElementById("closeReasonSched").innerHTML = opts;
-  document.getElementById("closeReasonProc").innerHTML = opts;
-  document.getElementById("closeReasonReq").innerHTML = opts;
+  for (const id of ["closeReasonSched","closeReasonProc","closeReasonReq"])
+    fillSelect(id, REFS.reasons || [], "-- Выберите причину --");
 
   document.getElementById("closeReasonSched").value = task.reason_schedule || "";
   document.getElementById("closeReasonProc").value = task.reason_process || "";
@@ -1142,24 +1164,16 @@ window.confirmCloseTask = async () => {
     return alert("Укажите обязательные причины отклонений:\n• " + missing.join("\n• "));
   }
 
+  const draft = {start_at, end_at, plan_wagons, fact_wagons, wagon_type,
+    reason_schedule, reason_process, reason_request};
   try {
     await api(`/api/wagon/entries/${id}/close`, {
-      headers: versionHeaders(closeRevision),
-      method: "POST",
-      body: JSON.stringify({
-        start_at,
-        end_at,
-        plan_wagons,
-        fact_wagons,
-        wagon_type,
-        reason_schedule,
-        reason_process,
-        reason_request,
-      }),
+      headers: versionHeaders(closeRevision), method: "POST", body: JSON.stringify(draft),
     });
     closeFinishModal();
     await loadPage();
   } catch (e) {
+    if (e.status === 409) return compareVersions(id, draft, loadPage, true);
     alert(e.message);
   }
 };

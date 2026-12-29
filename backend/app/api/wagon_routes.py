@@ -17,6 +17,7 @@ from fastapi import (
 )
 from pydantic import BaseModel, field_validator
 
+from backend.app.api import live
 from backend.app.auth import (
     hash_password,
     require_admin_user,
@@ -28,6 +29,7 @@ from backend.app.db.database import (
     app_settings_collection,
     change_entry,
     events,
+    history,
     sessions_collection,
     users_collection,
     wagon_journal_collection,
@@ -576,6 +578,33 @@ def export_journal(
     return reports.spreadsheet(query, report, fmt)
 
 
+@router.get("/live")
+async def live_stream(
+    request: Request,
+    station: str,
+    editing: str | None = None,
+    user=Depends(require_current_user),
+):
+    check_station_access(user, station, "view")
+    if editing:
+        check_station_access(user, station, "edit")
+        row = await wagon_journal_collection.find_one({"_id": editing})
+        if not row or row.get("station", "Восточная") != station:
+            editing = None
+    return live.response(user, station, editing, request.cookies.get("session_id"))
+
+
+@router.get("/entries/{entry_id}/history")
+async def record_history(entry_id: str, user=Depends(require_current_user)):
+    row = await wagon_journal_collection.find_one({"_id": entry_id})
+    if not row:
+        raise HTTPException(404, "Запись удалена или недоступна")
+    station = row.get("station", "Восточная")
+    check_station_access(user, station, "view")
+    snapshots = await asyncio.to_thread(history, entry_id, station)
+    return {"current": row, "versions": snapshots, "labels": FIELD_LABELS}
+
+
 @router.post("/entries")
 async def create_entry(
     payload: JournalPayload, request: Request, user=Depends(require_editor_user)
@@ -585,6 +614,7 @@ async def create_entry(
     enriched["created_by"] = user.get("username", "")
     enriched["created_at"] = datetime.now().isoformat()
     res = await wagon_journal_collection.insert_one(enriched)
+    live.notify({payload.station})
 
     await write_audit_log(
         request,
@@ -597,17 +627,25 @@ async def create_entry(
     return {"_id": res.inserted_id, **enriched}
 
 
-async def save_revision(request, existing, changes=None):
+async def save_revision(request, existing, user, action, changes=None):
     revision = request.headers.get("X-Revision")
     if not revision:
         raise HTTPException(428, "Обновите страницу для загрузки версии записи")
     if revision != existing.get("revision", "0"):
         raise HTTPException(409, "Запись уже изменена. Обновите страницу.")
     data = None if changes is None else {**existing, **changes}
-    if not await asyncio.to_thread(change_entry, existing["_id"], revision, data):
+    if not await asyncio.to_thread(
+        change_entry, existing, revision, data, user["username"], action
+    ):
         raise HTTPException(
             409, "Запись уже изменена. Скопируйте свои правки и обновите страницу."
         )
+    live.notify(
+        {
+            existing.get("station", "Восточная"),
+            (data or existing).get("station", "Восточная"),
+        }
+    )
     if data is not None:
         changes["revision"] = data["revision"]
 
@@ -635,7 +673,7 @@ async def update_entry(
 
     enriched = calculate_entry_metrics(payload.model_dump())
     enriched["updated_by"] = user.get("username", "")
-    await save_revision(request, existing, enriched)
+    await save_revision(request, existing, user, "Изменение", enriched)
 
     diffs = compute_entry_diff(existing, enriched)
     await write_audit_log(
@@ -684,7 +722,7 @@ async def close_entry_task(
 
     enriched = calculate_entry_metrics(merged)
     enriched["updated_by"] = user.get("username", "")
-    await save_revision(request, existing, enriched)
+    await save_revision(request, existing, user, "Завершение", enriched)
 
     await write_audit_log(
         request,
@@ -712,7 +750,7 @@ async def delete_entry(
         if rec_date not in (date.today(), date.today() - timedelta(days=1)):
             raise HTTPException(403, "Удаление доступно только за сегодня или вчера!")
 
-    await save_revision(request, existing)
+    await save_revision(request, existing, user, "Удаление")
 
     await write_audit_log(
         request,
@@ -825,6 +863,7 @@ async def rename_station(
         target=f"«{old_name}» → «{new_name}»",
         details="Обновлены справочники, записи журнала и права пользователей",
     )
+    live.references_changed()
     return {"status": "ok", "stations": updated_stations}
 
 
@@ -1123,6 +1162,8 @@ async def commit_excel_import(
         enriched["created_at"] = datetime.now().isoformat()
         batch.append(enriched)
     inserted = len(await wagon_journal_collection.insert_many(batch))
+    if inserted:
+        live.notify({station})
 
     await write_audit_log(
         request,

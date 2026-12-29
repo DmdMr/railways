@@ -6,7 +6,7 @@ export async function api(url, opts = {}) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || err.message || "Ошибка запроса");
+    throw Object.assign(new Error(err.detail || err.message || "Ошибка запроса"), {status:res.status});
   }
   return res.json();
 }

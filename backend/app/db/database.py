@@ -4,7 +4,7 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from time import perf_counter
 
@@ -71,6 +71,12 @@ settings = table("app_settings")
 activity = table("activity_logs")
 journal = table("wagon_journal")
 audit = table("wagon_events")
+versions = table("wagon_versions")
+Index(
+    "ix_versions_entry_time",
+    versions.c.data["entry_id"].as_string(),
+    versions.c.data["at"].as_string(),
+)
 
 for model, key in [(users, "username_lower"), (sessions, "session_id")]:
     Index(f"uq_{model.name}_{key}", model.c.data[key].as_string(), unique=True)
@@ -170,7 +176,21 @@ class Collection:
             if rows:
                 with engine.begin() as conn:
                     for offset in range(0, len(rows), 500):
-                        conn.execute(self.table.insert(), rows[offset : offset + 500])
+                        batch = rows[offset : offset + 500]
+                        conn.execute(self.table.insert(), batch)
+                        if self.table is journal:
+                            conn.execute(
+                                versions.insert(),
+                                [
+                                    snapshot(
+                                        r["_id"],
+                                        r["data"],
+                                        r["data"].get("created_by", "—"),
+                                        "Создание",
+                                    )
+                                    for r in batch
+                                ],
+                            )
 
         await asyncio.to_thread(save)
         return [r["_id"] for r in rows]
@@ -218,8 +238,37 @@ wagon_journal_collection = Collection(journal)
 events = Collection(audit)
 
 
-def change_entry(uid, revision, fields=None):
-    """Compare and write in the same statement, including legacy unversioned rows."""
+def snapshot(uid, data, actor, action):
+    return dict(
+        _id=uuid.uuid4().hex,
+        data=dict(
+            entry_id=uid,
+            record={k: v for k, v in data.items() if k != "_id"},
+            actor=actor,
+            action=action,
+            at=datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+
+
+def history(uid, station):
+    stmt = (
+        select(versions.c.data)
+        .where(
+            versions.c.data["entry_id"].as_string() == uid,
+            func.coalesce(versions.c.data["record"]["station"].as_string(), "Восточная")
+            == station,
+        )
+        .order_by(versions.c.data["at"].as_string().desc())
+        .limit(50)
+    )
+    with engine.connect() as conn:
+        return list(conn.scalars(stmt))
+
+
+def change_entry(existing, revision, fields, actor, action):
+    """Write the revision and history in one transaction. A lost race writes neither."""
+    uid = existing["_id"]
     condition = (
         journal.c._id == uid,
         func.coalesce(journal.c.data["revision"].as_string(), "0") == revision,
@@ -231,7 +280,29 @@ def change_entry(uid, revision, fields=None):
             fields.pop("_id", None)
             fields["revision"] = uuid.uuid4().hex
             stmt = journal.update().values(data=fields)
-        return conn.execute(stmt.where(*condition)).rowcount == 1
+        if conn.execute(stmt.where(*condition)).rowcount != 1:
+            return False
+        # Include a baseline for pre-upgrade records and station renames.
+        latest = conn.scalar(
+            select(versions.c.data)
+            .where(versions.c.data["entry_id"].as_string() == uid)
+            .order_by(versions.c.data["at"].as_string().desc())
+            .limit(1)
+        )
+        if not latest or latest["record"].get("revision", "0") != revision:
+            conn.execute(
+                versions.insert(),
+                snapshot(
+                    uid,
+                    existing,
+                    existing.get("updated_by") or existing.get("created_by", "—"),
+                    "Исходная версия",
+                ),
+            )
+        conn.execute(
+            versions.insert(), snapshot(uid, fields or existing, actor, action)
+        )
+        return True
 
 
 def rename_station(old, new):

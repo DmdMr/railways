@@ -1,0 +1,11 @@
+#liveStatus { font-size:12px; white-space:nowrap; color:var(--muted); }
+.editingNote:not(:empty) { display:block; color:var(--focus); font-weight:600; }
+@keyframes rowUpdate { from {background-color:rgba(34,197,94,.36)} }
+.changedRow td { animation:rowUpdate 4s ease-out; }
+#versions { color:var(--text); background:var(--surface); border:1px solid var(--muted); border-radius:12px; width:min(760px,90vw); max-height:85vh; padding:20px; }
+#versions::backdrop { background:rgba(0,0,0,.46); }
+#versions > button { float:right; }
+#versions table { min-width:0; width:100%; margin:14px 0; table-layout:fixed; }
+#versions td, #versions th { white-space:normal; overflow-wrap:anywhere; text-align:left; }
+#versions td.different { background:rgba(219,160,40,.18); }
+#versions input { width:auto; margin-right:8px; }
