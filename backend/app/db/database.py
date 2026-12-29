@@ -1,0 +1,243 @@
+import asyncio
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+from dotenv import load_dotenv
+from sqlalchemy import (
+    JSON,
+    Column,
+    Index,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    func,
+    select,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.schema import CreateIndex
+
+BASE = Path(__file__).resolve().parents[1]
+load_dotenv(BASE / ".env")
+URL = os.getenv("DATABASE_URL")
+if not URL:
+    (BASE / "data").mkdir(exist_ok=True)
+    URL = f"sqlite:///{BASE / 'data' / 'wagon_app.db'}"
+URL = URL.replace("postgresql://", "postgresql+psycopg://", 1)
+
+
+def encode(value):
+    if isinstance(value, date):
+        return value.isoformat()
+    raise TypeError(type(value).__name__)
+
+
+engine = create_engine(
+    URL, pool_pre_ping=True, json_serializer=lambda v: json.dumps(v, default=encode)
+)
+metadata = MetaData()
+
+
+def table(name):
+    return Table(
+        name,
+        metadata,
+        Column("_id", String, primary_key=True),
+        Column("data", JSON().with_variant(JSONB, "postgresql"), nullable=False),
+    )
+
+
+users = table("users")
+sessions = table("sessions")
+settings = table("app_settings")
+activity = table("activity_logs")
+journal = table("wagon_journal")
+audit = table("wagon_events")
+
+for model, key in [(users, "username_lower"), (sessions, "session_id")]:
+    Index(f"uq_{model.name}_{key}", model.c.data[key].as_string(), unique=True)
+Index(
+    "ix_station_date",
+    journal.c.data["station"].as_string(),
+    journal.c.data["work_date"].as_string(),
+)
+Index("ix_events_time", audit.c.data["created_at"].as_string())
+
+
+def init_db():
+    metadata.create_all(engine)
+    for t in metadata.tables.values():
+        for index in t.indexes:
+            with engine.begin() as conn:
+                conn.execute(CreateIndex(index, if_not_exists=True))
+
+
+def conditions(t, query):
+    for key, value in query.items():
+        col = t.c._id if key == "_id" else t.c.data[key].as_string()
+        if isinstance(value, dict):
+            if "$ne" in value:
+                yield col != value["$ne"]
+            elif "$gt" in value:
+                yield col > value["$gt"].isoformat()
+            elif "$in" in value:
+                yield func.coalesce(col, "Восточная").in_(value["$in"])
+            else:
+                raise ValueError(key)
+        elif isinstance(value, bool):
+            yield t.c.data[key].as_boolean() == value
+        else:
+            yield col == value
+
+
+@dataclass
+class InsertOneResult:
+    inserted_id: str
+
+
+class Cursor:
+    def __init__(self, t, query):
+        self.table = t
+        self.statement = select(t).where(*conditions(t, query))
+
+    def sort(self, key, direction):
+        col = self.table.c.data[key].as_string()
+        self.statement = self.statement.order_by(col.desc() if direction < 0 else col)
+        return self
+
+    def limit(self, n):
+        self.statement = self.statement.limit(n)
+        return self
+
+    def read(self):
+        with engine.connect() as conn:
+            return [{**data, "_id": uid} for uid, data in conn.execute(self.statement)]
+
+    async def __aiter__(self):
+        for row in await asyncio.to_thread(self.read):
+            yield row
+
+
+class Collection:
+    def __init__(self, model):
+        self.table = model
+
+    def find(self, query=None, projection=None):
+        return Cursor(self.table, query or {})
+
+    async def find_one(self, query, projection=None):
+        async for row in self.find(query).limit(1):
+            return row
+        return None
+
+    async def count_documents(self, query, limit=None):
+        return len(await asyncio.to_thread(self.find(query).limit(limit).read))
+
+    async def insert_one(self, doc):
+        return InsertOneResult((await self.insert_many([doc]))[0])
+
+    async def insert_many(self, docs):
+        rows = []
+        for doc in docs:
+            data = dict(doc)
+            rows.append(dict(_id=data.pop("_id", uuid.uuid4().hex), data=data))
+
+        def save():
+            if rows:
+                with engine.begin() as conn:
+                    conn.execute(self.table.insert(), rows)
+
+        await asyncio.to_thread(save)
+        return [r["_id"] for r in rows]
+
+    async def update_one(self, query, update):
+        t = self.table
+
+        def save():
+            with engine.begin() as conn:
+                row = conn.execute(
+                    select(t).where(*conditions(t, query)).limit(1).with_for_update()
+                ).first()
+                if not row:
+                    return False
+                uid, data = row
+                for path, value in update["$set"].items():
+                    parts = path.split(".")
+                    target = data
+                    for part in parts[:-1]:
+                        target = target.setdefault(part, {})
+                    target[parts[-1]] = value
+                data.pop("_id", None)
+                conn.execute(t.update().where(t.c._id == uid).values(data=data))
+                return True
+
+        return await asyncio.to_thread(save)
+
+    async def delete_many(self, query):
+        t = self.table
+
+        def remove():
+            with engine.begin() as conn:
+                return conn.execute(t.delete().where(*conditions(t, query))).rowcount
+
+        return await asyncio.to_thread(remove)
+
+    delete_one = delete_many  # callers use unique keys only
+
+
+users_collection = Collection(users)
+sessions_collection = Collection(sessions)
+app_settings_collection = Collection(settings)
+activity_logs_collection = Collection(activity)
+wagon_journal_collection = Collection(journal)
+events = Collection(audit)
+
+
+def change_entry(uid, revision, fields=None):
+    """Compare and write in the same statement, including legacy unversioned rows."""
+    condition = (
+        journal.c._id == uid,
+        func.coalesce(journal.c.data["revision"].as_string(), "0") == revision,
+    )
+    with engine.begin() as conn:
+        if fields is None:
+            stmt = journal.delete()
+        else:
+            fields.pop("_id", None)
+            fields["revision"] = uuid.uuid4().hex
+            stmt = journal.update().values(data=fields)
+        return conn.execute(stmt.where(*condition)).rowcount == 1
+
+
+def rename_station(old, new):
+    with engine.begin() as conn:
+        refs = conn.scalar(
+            select(settings.c.data)
+            .where(settings.c._id == "wagon_refs")
+            .with_for_update()
+        )
+        stations = (refs or {}).get("stations", {})
+        if old not in stations or new in stations:
+            return None
+        refs["stations"] = {new if k == old else k: v for k, v in stations.items()}
+        conn.execute(
+            settings.update().where(settings.c._id == "wagon_refs").values(data=refs)
+        )
+        rows = conn.execute(
+            select(journal)
+            .where(journal.c.data["station"].as_string() == old)
+            .with_for_update()
+        ).all()
+        for uid, data in rows:
+            data.update(station=new, revision=uuid.uuid4().hex)
+            conn.execute(journal.update().where(journal.c._id == uid).values(data=data))
+        for uid, data in conn.execute(select(users).with_for_update()).all():
+            permissions = data.get("permissions", {}).get("stations", {})
+            if old in permissions:
+                permissions[new] = permissions.pop(old)
+                conn.execute(users.update().where(users.c._id == uid).values(data=data))
+        return refs["stations"]

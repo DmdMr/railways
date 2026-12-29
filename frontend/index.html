@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Журнал учёта подачи и уборки вагонов</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="header-left">
+    <h1 class="brand">Журнал учёта вагонов</h1>
+    <nav id="navTabs" class="nav-tabs hidden">
+      <button id="tabBtnJournal" onclick="switchTab('journal')">Журнал диспетчера</button>
+      <button id="tabBtnAnalytics" class="secondary hidden" onclick="switchTab('analytics')">Аналитика и Рапорт</button>
+      <button id="tabBtnAdmin" class="secondary hidden" onclick="switchTab('admin')">Справочники и Админ</button>
+      <button id="tabBtnFeedback" class="secondary" onclick="switchTab('feedback')">Проблемы и решения <span id="fbBadge" class="fb-badge hidden">0</span></button>
+
+    </nav>
+  </div>
+    <div id="userPanel" class="top-right hidden">
+    <button type="button" id="btnThemeToggle" class="secondary btn-sm" onclick="toggleTheme()" title="Переключить тему">☀️ Светлая</button>
+    <span id="userInfo" class="account"></span>
+    <button class="secondary btn-sm" onclick="logout()">Выйти</button>
+  </div>
+</header>
+
+<!-- ЭКРАН ВХОДА -->
+<div id="loginSection" class="card hidden">
+  <h2 style="margin-bottom: 14px;">Вход в систему</h2>
+  <div class="form-group">
+    <label>Логин</label>
+    <input id="loginUser" type="text" placeholder="admin" />
+  </div>
+  <div class="form-group">
+    <label>Пароль</label>
+    <input id="loginPass" type="password" onkeydown="if(event.key==='Enter') login()" />
+  </div>
+  <button class="btn-primary" style="width:100%; justify-content:center;" onclick="login()">Войти</button>
+  <p id="loginErr" class="status err" style="margin: 10px 0 0;"></p>
+</div>
+
+<!-- ОСНОВНОЕ ПРИЛОЖЕНИЕ -->
+<div id="appSection" class="container hidden">
+
+  <!-- ВКЛАДКА 1: ЖУРНАЛ ДИСПЕТЧЕРА -->
+  <div id="viewJournal">
+
+    <div id="stationTabsBar" class="sheet-tabs"></div>
+
+        <!-- ПАНЕЛЬ ОТКРЫТЫХ ЗАДАЧ (В РАБОТЕ) -->
+    <div id="activeTasksPanel" class="card active-tasks-card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <strong style="font-size:14px; color:var(--accent);">⏳ Вагоны в обработке (открытые задачи: <span id="activeTasksCount">0</span>)</strong>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <span style="font-size:12px; color:var(--muted);">Нажмите «Завершить», чтобы зафиксировать время окончания</span>
+          <button type="button" id="btnToggleSound" class="secondary sm" onclick="toggleTaskSound()">🔔 Звук: Вкл</button>
+        </div>
+      </div>
+
+      <!-- Вкладки фильтрации открытых задач по цехам (появляются, если цехов > 1) -->
+      <div id="activeTasksWorkshopTabs" class="ws-subtabs hidden"></div>
+
+      <div id="activeTasksGrid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(310px, 1fr)); gap:10px;"></div>
+    </div>
+
+        <!-- ВЕРХНЯЯ ПАНЕЛЬ: КНОПКА "+ ДОБАВИТЬ ЗАПИСЬ" СЛЕВА + АККОРДЕОН KPI И ФИЛЬТРОВ СПРАВА -->
+    <div class="journal-top-controls">
+      <button id="btnAddRecord" class="btn-primary add-main-btn" onclick="openForm()">+ Добавить запись</button>
+
+      <div id="kpiFilterAccordion" class="acc-shell">
+        <div class="acc-header" onclick="toggleKpiAccordion(event)">
+          <div class="acc-title">
+            <svg class="acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            <span>KPI и фильтры</span>
+            <span class="acc-hint muted">+ экспорт и импорт</span>
+          </div>
+          <div class="acc-quick-meta" id="accQuickMeta"></div>
+        </div>
+
+        <div id="kpiFilterBody" class="acc-body hidden">
+          <div class="stats-grid" style="margin-bottom: 12px;">
+            <div class="stat-box">
+              <div class="title">Всего записей в базе</div>
+              <div class="val num" id="stTotal">0</div>
+            </div>
+            <div class="stat-box">
+              <div class="title">Выбрано фильтром</div>
+              <div class="val num" id="stShown">0</div>
+            </div>
+            <div class="stat-box" style="border-top-color: var(--gain);">
+              <div class="title">По графику (% Да)</div>
+              <div class="val num pos" id="stSchedPct">0.00%</div>
+            </div>
+            <div class="stat-box" style="border-top-color: var(--focus);">
+              <div class="title">Итог по времени (% Вып.)</div>
+              <div class="val num" id="stTimePct">0.00%</div>
+            </div>
+            <div class="stat-box" style="border-top-color: var(--accent);">
+              <div class="title">Вагоны (% выполнения)</div>
+              <div class="val num" id="stWagonPct">0.00%</div>
+            </div>
+            <div class="stat-box" style="border-top-color: #a78bfa;">
+              <div class="title">Клиентское соглашение</div>
+              <div class="val num" id="stClientAgree">0.00%</div>
+            </div>
+          </div>
+
+          <div class="toolbar" style="margin-bottom: 0;">
+            <div>
+              <label>Дата</label>
+              <input type="date" id="fltDate" onchange="renderTable()" />
+            </div>
+            <div>
+              <label>Цех</label>
+              <select id="fltWorkshop" onchange="onFilterWorkshopChange()">
+                <option value="">Все цеха</option>
+              </select>
+            </div>
+            <div>
+              <label>Фронт</label>
+              <select id="fltFront" onchange="renderTable()" disabled>
+                <option value="">Все фронты</option>
+              </select>
+            </div>
+            <div>
+              <label>По графику</label>
+              <select id="fltSched" onchange="renderTable()">
+                <option value="">Все</option>
+                <option value="Да">Да</option>
+                <option value="Нет">Нет</option>
+              </select>
+            </div>
+            <div>
+              <label>Итог по времени</label>
+              <select id="fltTime" onchange="renderTable()">
+                <option value="">Все</option>
+                <option value="Выполнено">Выполнено</option>
+                <option value="Не выполнено">Не выполнено</option>
+              </select>
+            </div>
+            <div>
+              <button class="secondary" onclick="resetFilters()">Сбросить</button>
+            </div>
+            <div class="toolbar-actions">
+              <input type="file" id="excelImportInput" accept=".xlsx,.xlsm" class="hidden" onchange="handleExcelImport(event)" />
+              <button id="btnImportExcel" class="secondary" onclick="document.getElementById('excelImportInput').click()">Импорт из Excel</button>
+              <button id="btnExportCsv" class="secondary" onclick="exportCSV()">Скачать CSV (Excel)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="padding: 12px;">
+      <!-- ВЕРХНИЙ ГОРИЗОНТАЛЬНЫЙ СКРОЛЛБАР -->
+      <div id="topScrollWrap" class="top-scroll-wrap">
+        <div id="topScrollInner" class="top-scroll-inner"></div>
+      </div>
+
+      <!-- ТАБЛИЦА С ЛИПКОЙ ШАПКОЙ И КНОПКАМИ СЛЕВА -->
+      <div id="bottomScrollWrap" class="table-sticky-wrap">
+        <table id="journalMainTable">
+          <thead>
+            <tr>
+              <th id="thActions" class="sticky-col-left">Действия</th>
+              <th>Дата</th>
+              <th>Цех</th>
+              <th>Фронт</th>
+              <th>Время по графику</th>
+              <th>По графику</th>
+              <th>Причина (график)</th>
+              <th>Начало</th>
+              <th>Конец</th>
+              <th>План время</th>
+              <th>Факт время</th>
+              <th>Итог по времени</th>
+              <th>Причина (обработка)</th>
+              <th>План ваг.</th>
+              <th>Факт ваг.</th>
+              <th>Вагоны %</th>
+              <th>Итог вагоны</th>
+              <th>Род ПС</th>
+              <th>Причина (заявка)</th>
+            </tr>
+          </thead>
+          <tbody id="journalBody"></tbody>
+        </table>
+      </div>
+
+      <div id="tableLimitBar" style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--muted);"></div>
+    </div>
+  </div>
+
+  <div id="viewAnalytics" class="hidden"></div>
+
+  <!-- ВКЛАДКА 3: АДМИНИСТРИРОВАНИЕ, СПРАВОЧНИКИ И АУДИТ -->
+  <div id="viewAdmin" class="hidden">
+    <div class="admin-subtabs">
+      <button id="admTabUsers" type="button" onclick="switchAdminSubTab('users')">Пользователи и права</button>
+      <button id="admTabStations" type="button" class="secondary" onclick="switchAdminSubTab('stations')">Станции и графики</button>
+      <button id="admTabRefs" type="button" class="secondary" onclick="switchAdminSubTab('refs')">Причины и род ПС</button>
+      <button id="admTabAudit" type="button" class="secondary" onclick="switchAdminSubTab('audit')">Журнал аудита (Логи)</button>
+    </div>
+
+    <div id="adminSubUsers"></div>
+    <div id="adminSubStations" class="hidden"></div>
+    <div id="adminSubRefs" class="hidden"></div>
+    <div id="adminSubAudit" class="hidden"></div>
+
+    </div>
+
+      <!-- ВКЛАДКА 4: ПРОБЛЕМЫ И РЕШЕНИЯ -->
+    <div id="viewFeedback" class="hidden"></div>
+
+  
+
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО СОЗДАНИЯ / РЕДАКТИРОВАНИЯ ЗАПИСИ -->
+<div id="modalBackdrop" class="modal-backdrop">
+  <div class="modal" style="width: 740px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+      <h2 id="modalTitle">Новая запись</h2>
+      <button class="secondary sm" onclick="closeForm()">✕</button>
+    </div>
+    <input type="hidden" id="editId" />
+    
+        <!-- БЛОК 1: МЕСТО И ГРАФИК -->
+    <div class="form-section">
+      <div class="form-section-title">
+        <span>1. Место и график</span>
+        <span style="font-size:11px; text-transform:none; font-weight:400;"><span class="req-star">*</span> — обязательные поля</span>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Станция <span class="req-star">*</span></label>
+          <select id="fStation" onchange="onStationChange()"></select>
+        </div>
+        <div class="form-group">
+          <label>Дата смены <span class="req-star">*</span></label>
+          <div class="date-quick-row">
+            <input type="date" id="fDate" />
+            <button type="button" class="quick-btn" onclick="setQuickDate(0)">Сегодня</button>
+            <button type="button" class="quick-btn" onclick="setQuickDate(-1)">Вчера</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Цех <span class="req-star">*</span></label>
+          <select id="fWorkshop" onchange="onWorkshopChange()"></select>
+        </div>
+        <div class="form-group">
+          <label>Фронт работ (путь) <span class="req-star">*</span></label>
+          <select id="fFront" onchange="onFrontChange()"></select>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Время по графику <span class="req-star">*</span></label>
+          <select id="fSched" onchange="updateFormPreview()"></select>
+        </div>
+      </div>
+    </div>
+
+    <!-- БЛОК 2: ФАКТИЧЕСКОЕ ВРЕМЯ ОБРАБОТКИ -->
+    <div class="form-section">
+      <div class="form-section-title">2. Фактическое время обработки</div>
+      <div class="grid-2">
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Начало обработки <span class="req-star">*</span></label>
+          <input type="datetime-local" id="fStart" onchange="onStartChange()" />
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Конец обработки <span class="muted" style="font-weight:400;">(пусто = в работе)</span></label>
+          <input type="datetime-local" id="fEnd" onchange="updateFormPreview()" />
+        </div>
+      </div>
+      <div id="timePreviewBar" class="live-preview-bar">
+        <span>Укажите график, начало и конец для расчёта норматива</span>
+      </div>
+    </div>
+
+    <!-- БЛОК 3: ВАГОНЫ И ПОДВИЖНОЙ СОСТАВ -->
+    <div class="form-section">
+      <div class="form-section-title">
+        <span>3. Вагоны и род подвижного состава</span>
+        <span id="wagonPctBadge" style="font-size:12px;"></span>
+      </div>
+      <div class="grid-3">
+        <div class="form-group" style="margin-bottom:0;">
+          <label>План вагонов <span class="req-star">*</span></label>
+          <input type="number" id="fPlanW" min="1" placeholder="Например: 5" oninput="updateFormPreview()" />
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Факт вагонов</label>
+          <input type="number" id="fFactW" min="0" value="0" oninput="updateFormPreview()" />
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Род состава <span class="req-star">*</span></label>
+          <select id="fWagonType" onchange="updateFormPreview()"></select>
+        </div>
+      </div>
+    </div>
+
+
+
+    <!-- БЛОК 4: ПРИЧИНЫ ОТКЛОНЕНИЙ (В САМОМ НИЗУ) -->
+    <div class="form-section" style="margin-bottom:0;">
+      <div class="form-section-title">4. Причины отклонений (заполняется при срыве)</div>
+      <div class="form-group" id="grpReasonSched">
+        <label>Причина (невыполнение графика)</label>
+        <select id="fReasonSched"></select>
+      </div>
+      <div class="form-group" id="grpReasonProc">
+        <label>Причина (превышение времени обработки)</label>
+        <select id="fReasonProc"></select>
+      </div>
+      <div class="form-group" id="grpReasonReq" style="margin-bottom:0;">
+        <label>Причина (невыполнение заявки по вагонам)</label>
+        <select id="fReasonReq"></select>
+      </div>
+    </div>
+
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+      <button class="secondary" onclick="closeForm()">Отмена</button>
+      <button class="success" onclick="saveRecord()">Сохранить запись</button>
+    </div>
+  </div>
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО ЗАВЕРШЕНИЯ ОТКРЫТОЙ ЗАДАЧИ -->
+<div id="closeTaskBackdrop" class="modal-backdrop">
+  <div class="modal" style="width: 540px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h2 style="margin:0;">Завершение обработки вагонов</h2>
+      <button type="button" class="secondary sm" onclick="closeFinishModal()">✕</button>
+    </div>
+    <input type="hidden" id="closeTaskId" />
+    <div id="closeTaskSummary" class="form-section" style="font-size:13px;"></div>
+
+    <div class="grid-2">
+      <div class="form-group">
+        <label>Начало обработки <span class="req-star">*</span></label>
+        <input type="text" id="closeTaskStart" onchange="updateCloseTaskPreview()" oninput="updateCloseTaskPreview()" />
+      </div>
+      <div class="form-group">
+        <label>Конец обработки <span class="req-star">*</span></label>
+        <input type="text" id="closeTaskEnd" onchange="updateCloseTaskPreview()" oninput="updateCloseTaskPreview()" />
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <div class="form-group">
+        <label>План вагонов <span class="req-star">*</span></label>
+        <input type="number" id="closeTaskPlanW" min="1" oninput="updateCloseTaskPreview()" />
+      </div>
+      <div class="form-group">
+        <label>Факт вагонов <span class="req-star">*</span></label>
+        <input type="number" id="closeTaskFactW" min="0" oninput="updateCloseTaskPreview()" />
+      </div>
+      <div class="form-group">
+        <label>Род состава <span class="req-star">*</span></label>
+        <select id="closeTaskWagonType"></select>
+      </div>
+    </div>
+
+    <!-- Живой расчёт нормативов при закрытии -->
+    <div id="closeTaskPreviewBar" class="live-preview-bar" style="margin-top:0; margin-bottom:12px;"></div>
+
+    <!-- Причины отклонений (показываются только при срыве соответствующего показателя) -->
+    <div id="closeGrpSched" class="form-group reason-alert hidden">
+      <label>Причина (невыполнение графика) <span class="req-star">*</span></label>
+      <select id="closeReasonSched"></select>
+    </div>
+    <div id="closeGrpProc" class="form-group reason-alert hidden">
+      <label>Причина (превышение времени обработки) <span class="req-star">*</span></label>
+      <select id="closeReasonProc"></select>
+    </div>
+    <div id="closeGrpReq" class="form-group reason-alert hidden" style="margin-bottom:0;">
+      <label>Причина (невыполнение заявки по вагонам) <span class="req-star">*</span></label>
+      <select id="closeReasonReq"></select>
+    </div>
+
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+      <button type="button" class="secondary" onclick="closeFinishModal()">Отмена</button>
+      <button type="button" class="success" onclick="confirmCloseTask()">Подтвердить завершение</button>
+    </div>
+  </div>
+</div>
+
+
+
+
+
+<!-- МОДАЛЬНОЕ ОКНО ПРОВЕРКИ И ИСПРАВЛЕНИЯ ИМПОРТА EXCEL -->
+<div id="excelPreviewBackdrop" class="modal-backdrop">
+  <div class="modal" style="width: 1150px; max-width: 96vw;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h2>Проверка импорта из Excel — <span id="impStationName"></span></h2>
+      <button class="secondary sm" onclick="closeExcelPreview()">✕</button>
+    </div>
+    <div id="impSummaryBar" class="form-section" style="margin-bottom:12px; font-size:13px;"></div>
+    <div class="table-wrap" style="max-height: 55vh; overflow-y: auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Стр.</th>
+            <th>Статус / Ошибки</th>
+            <th>Дата</th>
+            <th>Цех</th>
+            <th>Фронт</th>
+            <th>График</th>
+            <th>Начало</th>
+            <th>Конец</th>
+            <th>План</th>
+            <th>Факт</th>
+            <th>Убрать</th>
+          </tr>
+        </thead>
+        <tbody id="impPreviewBody"></tbody>
+      </table>
+    </div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px;">
+      <button class="secondary" onclick="removeInvalidImportRows()">Удалить все строки с ошибками</button>
+      <div style="display:flex; gap:8px;">
+        <button class="secondary" onclick="closeExcelPreview()">Отмена</button>
+        <button id="btnCommitImport" class="success" onclick="commitExcelImport()">Загрузить корректные строки</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/js/journal.js"></script>
+</body>
+</html>
