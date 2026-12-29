@@ -1,10 +1,12 @@
 import asyncio
 import json
+import logging
 import os
 import uuid
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from time import perf_counter
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -15,6 +17,7 @@ from sqlalchemy import (
     String,
     Table,
     create_engine,
+    event,
     func,
     select,
 )
@@ -259,3 +262,29 @@ def rename_station(old, new):
                 permissions[new] = permissions.pop(old)
                 conn.execute(users.update().where(users.c._id == uid).values(data=data))
         return refs["stations"]
+
+
+# Do not log SQL parameters, document payloads or database URLs.
+
+slow_ms = int(os.getenv("DB_SLOW_MS", "250"))
+
+
+@event.listens_for(engine, "before_cursor_execute")
+def begin_query(conn, cursor, statement, parameters, context, executemany):
+    context.journal_started = perf_counter()
+
+
+@event.listens_for(engine, "after_cursor_execute")
+def finish_query(conn, cursor, statement, parameters, context, executemany):
+    elapsed = 1000 * (perf_counter() - context.journal_started)
+    if slow_ms > 0 and elapsed >= slow_ms:
+        logging.getLogger("uvicorn.error").warning(
+            "Slow query on %s (%s) %.1f ms",
+            engine.dialect.name,
+            context.execution_options.get("journal_operation", "other"),
+            elapsed,
+        )
+
+
+if __name__ == "__main__":
+    print(engine.dialect.name)

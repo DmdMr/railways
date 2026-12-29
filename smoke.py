@@ -82,4 +82,52 @@ with TestClient(app) as c:
     assert c.get(url, params={"since": "2026-01-02"}).json() == []
     assert c.get(url, params={"limit": 10, "cursor": "bad"}).status_code == 422
     assert c.get(url, params={"limit": 1001}).status_code == 422
+    from openpyxl import load_workbook
+
+    filters = {
+        "station": "Восточная",
+        "workshop": "test",
+        "since": "2026-01-01",
+        "until": "2026-01-01",
+    }
+    more = {**row, "reason_schedule": "late", "plan_wagons": 3, "front": "=1+1"}
+    assert c.post(post, json={"rows": [more] * 151}).json()["inserted"] == 151
+    assert len(c.get(url, params={**filters, "limit": 150}).json()["items"]) == 150
+    total = c.get(base + "/summary", params=filters).json()
+    assert total["total"] == 153
+    assert (
+        c.get(base + "/summary", params={**filters, "front": "=1+1"}).json()["planW"]
+        == 453
+    )
+    assert (
+        len(
+            c.get(
+                base + "/open-tasks",
+                params={"station": "Восточная", "since": "2026-12-01"},
+            ).json()["items"]
+        )
+        == 153
+    )
+    report = c.get(base + "/analytics", params=filters).json()
+    assert report["totals"] == total
+    assert report["reasons"][0]["n"] == 151
+    for grouped in (False, True):
+        file = c.get(base + "/export", params={**filters, "report": grouped})
+        sheet = load_workbook(BytesIO(file.content), read_only=True).active
+        cells = list(sheet.rows)
+        assert len(cells) == (2 if grouped else 154)
+        assert not any(cell.data_type == "f" for record in cells for cell in record)
+    csv = c.get(base + "/export", params={**filters, "fmt": "csv"})
+    assert csv.text.count("'=1+1") == 151
+    from backend.app.auth import require_current_user
+
+    app.dependency_overrides[require_current_user] = lambda: {
+        "role": "editor",
+        "permissions": {"stations": {"other": "view"}},
+    }
+    assert c.get(base + "/analytics").status_code == 403
+    assert c.get(base + "/export", params=filters).status_code == 403
+    assert c.get(base + "/summary", params=filters).json()["total"] == 0
+    assert not c.get(base + "/open-tasks", params=filters).json()["items"]
+    app.dependency_overrides.clear()
     print("OK")

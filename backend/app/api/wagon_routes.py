@@ -2,7 +2,7 @@ import asyncio
 import io
 import re
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 import openpyxl
 from fastapi import (
@@ -23,6 +23,7 @@ from backend.app.auth import (
     require_current_user,
     require_editor_user,
 )
+from backend.app.db import reports
 from backend.app.db.database import (
     app_settings_collection,
     change_entry,
@@ -500,26 +501,79 @@ async def update_references(
     return {"status": "ok"}
 
 
-@router.get("/entries")
-async def list_entries(
+def journal_query(
     station: str | None = None,
     since: date | None = None,
     until: date | None = None,
-    cursor: str | None = Query(None, max_length=1024),
-    limit: int | None = Query(None, ge=1, le=1000),
+    workshop: str | None = None,
+    front: str | None = None,
+    on_schedule: str | None = None,
+    time_status: str | None = None,
     user=Depends(require_current_user),
 ):
-    if (cursor is not None and limit is None) or (since and until and since > until):
-        raise HTTPException(422, "Invalid page or date range")
+    if since and until and since > until:
+        raise HTTPException(422, "Дата начала позже даты окончания")
     perms = get_user_permissions(user)
     allowed = (
         None
         if perms["is_admin"]
         else [k for k, v in perms["stations"].items() if v in ("view", "edit")]
     )
-    return await asyncio.to_thread(
-        read_entries, allowed, station, since, until, cursor, limit
+    return dict(
+        allowed=allowed,
+        station=station,
+        since=since,
+        until=until,
+        filters=dict(
+            workshop=workshop,
+            front=front,
+            on_schedule=on_schedule,
+            time_status=time_status,
+        ),
     )
+
+
+@router.get("/entries")
+def list_entries(
+    cursor: str | None = Query(None, max_length=1024),
+    limit: int | None = Query(None, ge=1, le=1000),
+    query=Depends(journal_query),
+):
+    if cursor is not None and limit is None:
+        raise HTTPException(422, "Invalid page")
+    return read_entries(**query, cursor=cursor, limit=limit)
+
+
+@router.get("/summary")
+def journal_summary(query=Depends(journal_query)):
+    return reports.summary(query)
+
+
+@router.get("/open-tasks")
+def open_tasks(station: str, query=Depends(journal_query)):
+    return reports.tasks(query["allowed"], station)
+
+
+@router.get("/analytics")
+def analytics(query=Depends(journal_query), user=Depends(require_current_user)):
+    if not get_user_permissions(user)["can_view_analytics"]:
+        raise HTTPException(403, "Нет доступа к аналитике")
+    return reports.analytics(query)
+
+
+@router.get("/export")
+def export_journal(
+    fmt: Literal["csv", "xlsx"] = "xlsx",
+    report: bool = False,
+    query=Depends(journal_query),
+    user=Depends(require_current_user),
+):
+    perms = get_user_permissions(user)
+    if not perms["can_export"] or (report and not perms["can_view_analytics"]):
+        raise HTTPException(403, "Нет доступа к экспорту")
+    if not report and not query["station"]:
+        raise HTTPException(422, "Выберите станцию")
+    return reports.spreadsheet(query, report, fmt)
 
 
 @router.post("/entries")

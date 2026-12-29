@@ -9,7 +9,7 @@ from sqlalchemy import Date, String, column, func, select, tuple_
 from .database import engine, journal
 
 
-def read_entries(allowed, station, since, until, cursor, limit):
+def query_entries(allowed, station, since, until, filters=None):
     pg = engine.dialect.name == "postgresql"
     data = journal.c.data
     if pg:
@@ -21,7 +21,7 @@ def read_entries(allowed, station, since, until, cursor, limit):
         day = data["work_date"].as_string()
         start = func.coalesce(data["start_at"].as_string(), "")
     uid = journal.c._id
-    stmt = select(uid, data, day, start)
+    stmt = select(uid, data, day, start).execution_options(journal_operation="journal")
     if allowed is not None:
         stmt = stmt.where(site.in_(allowed))
     if station is not None:
@@ -30,6 +30,16 @@ def read_entries(allowed, station, since, until, cursor, limit):
         stmt = stmt.where(day >= (since if pg else since.isoformat()))
     if until:
         stmt = stmt.where(day <= (until if pg else until.isoformat()))
+    for key, value in (filters or {}).items():
+        if value is not None:
+            stmt = stmt.where(data[key].as_string() == value)
+    return stmt, site, day, start
+
+
+def read_entries(allowed, station, since, until, cursor, limit, filters=None):
+    stmt, _, day, start = query_entries(allowed, station, since, until, filters)
+    uid = journal.c._id
+    pg = engine.dialect.name == "postgresql"
     if cursor is not None:
         try:
             parts = json.loads(cursor)

@@ -110,8 +110,12 @@
 
           <div class="toolbar" style="margin-bottom: 0;">
             <div>
-              <label>Дата</label>
+              <label>Период с</label>
               <input type="date" id="fltDate" onchange="renderTable()" />
+            </div>
+            <div>
+              <label>Период по</label>
+              <input type="date" id="fltUntil" onchange="renderTable()" />
             </div>
             <div>
               <label>Цех</label>
@@ -147,7 +151,8 @@
             <div class="toolbar-actions">
               <input type="file" id="excelImportInput" accept=".xlsx,.xlsm" class="hidden" onchange="handleExcelImport(event)" />
               <button id="btnImportExcel" class="secondary" onclick="document.getElementById('excelImportInput').click()">Импорт из Excel</button>
-              <button id="btnExportCsv" class="secondary" onclick="exportCSV()">Скачать CSV (Excel)</button>
+              <button id="btnExportCsv" class="secondary" onclick="exportCSV()">Скачать CSV</button>
+              <button id="btnExportXlsx" class="secondary" onclick="exportCSV('xlsx')">Скачать Excel</button>
             </div>
           </div>
         </div>

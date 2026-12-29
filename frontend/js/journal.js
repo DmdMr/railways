@@ -41,7 +41,7 @@ function versionHeaders(revision) {
 let CURRENT_USER = null;
 let CURRENT_STATION = "";
 
-let SHOW_ALL_ROWS = false;
+
 
 const setText = (id, val) => {
   const el = document.getElementById(id);
@@ -74,12 +74,6 @@ function setupDualScroll() {
     topWrap.scrollLeft = bottomWrap.scrollLeft;
   };
 }
-
-window.toggleShowAllRows = () => {
-  SHOW_ALL_ROWS = !SHOW_ALL_ROWS;
-  window.renderTable();
-};
-
 
 function getAllowedStations() {
   const all = Object.keys(REFS.stations || {});
@@ -138,6 +132,7 @@ window.switchTab = (tab) => {
   document.getElementById("tabBtnAnalytics").className = tab === "analytics" ? "" : "secondary";
   document.getElementById("tabBtnAdmin").className = tab === "admin" ? "" : "secondary";
   document.getElementById("tabBtnFeedback").className = tab === "feedback" ? "" : "secondary";
+  if (tab === "analytics") initAnalytics(getAllowedStations(), CURRENT_USER.role === "admin" || CURRENT_USER.permissions?.can_export);
   if (tab === "feedback") loadFeedback();
 };
 
@@ -223,41 +218,80 @@ window.logout = async () => {
   location.reload();
 };
 
+let tasks = {items: [], count: 0};
+let summary = {};
+let nextCursor = null;
+let activeRequest;
+let dataReady = false;
+
+function journalParams() {
+  const params = new URLSearchParams({station: CURRENT_STATION});
+  const fields = {since:"fltDate", until:"fltUntil", workshop:"fltWorkshop",
+    front:"fltFront", on_schedule:"fltSched", time_status:"fltTime"};
+  for (const [name, id] of Object.entries(fields)) {
+    const value = document.getElementById(id).value;
+    if (value) params.set(name, value);
+  }
+  return params;
+}
+
 async function loadAll() {
   REFS = await api("/api/wagon/refs");
-  const entries = new Map();
-  const params = new URLSearchParams({ limit: "1000" });
-  while (true) {
-    const page = await api("/api/wagon/entries?" + params);
-    for (const row of page.items) entries.set(row._id, row);
-    if (!page.next_cursor) break;
-    params.set("cursor", page.next_cursor);
-  }
-  ENTRIES = [...entries.values()];
   renderStationTabs();
   populateStaticSelects();
-  refreshViews();
+  await loadPage();
 }
 
-function applyChange(id, saved) {
-  ENTRIES = ENTRIES.filter(row => row._id !== id);
-  if (saved) {
-    ENTRIES.push(saved);
-    ENTRIES.sort((a, b) => b.work_date.localeCompare(a.work_date) ||
-      (b.start_at || "").localeCompare(a.start_at || "") || b._id.localeCompare(a._id));
+async function loadPage(more = false) {
+  activeRequest?.abort();
+  const request = activeRequest = new AbortController();
+  const opts = {signal: request.signal};
+  const bar = document.getElementById("tableLimitBar");
+  dataReady = false;
+  if (!more) {
+    ENTRIES = [];
+    tasks = {items: [], count: 0};
+    nextCursor = null;
+    document.getElementById("journalBody").replaceChildren();
+    document.getElementById("activeTasksPanel").classList.add("hidden");
+    for (const id of ["stTotal","stShown","stSchedPct","stTimePct","stWagonPct","stClientAgree","accQuickMeta"])
+      document.getElementById(id)?.replaceChildren("—");
   }
-  refreshViews();
-}
-
-function refreshViews() {
-  renderTable();
-
-    const canSeeAnalytics = CURRENT_USER?.role === "admin" || !!CURRENT_USER?.permissions?.can_view_analytics;
-  if (canSeeAnalytics) {
-    initAnalytics(ENTRIES, REFS);
+  if (!CURRENT_STATION) {
+    bar.textContent = "Нет доступных станций";
+    return;
   }
-
+  bar.textContent = "Загрузка…";
+  const params = journalParams();
+  const page = new URLSearchParams(params);
+  page.set("limit", "150");
+  if (more) page.set("cursor", nextCursor);
+  try {
+    const [result, metrics, unfinished] = await Promise.all([
+      api("/api/wagon/entries?" + page, opts),
+      more ? summary : api("/api/wagon/summary?" + params, opts),
+      more ? tasks : api("/api/wagon/open-tasks?" + new URLSearchParams({station: CURRENT_STATION}), opts)
+    ]);
+    if (activeRequest !== request) return;
+    const rows = new Map(ENTRIES.map(row => [row._id, row]));
+    for (const row of result.items) rows.set(row._id, row);
+    ENTRIES = [...rows.values()];
+    nextCursor = result.next_cursor;
+    summary = metrics;
+    tasks = unfinished;
+    dataReady = true;
+    drawJournal();
+  } catch (err) {
+    if (activeRequest !== request) return;
+    bar.textContent = err.message + " ";
+    const retry = document.createElement("button");
+    retry.textContent = "Повторить";
+    retry.onclick = () => loadPage(more);
+    bar.append(retry);
+  }
 }
+
+window.renderTable = () => loadPage();
 
 function populateStaticSelects() {
   const editableStations = getAllowedStations().filter(st => canEditStation(st));
@@ -285,8 +319,7 @@ function populateStaticSelects() {
 function fillSelect(id, items, emptyLabel) {
   const el = document.getElementById(id);
   if (!el) return;
-  el.innerHTML = `<option value="">${emptyLabel}</option>` +
-    items.map(x => `<option value="${x}">${x}</option>`).join("");
+  el.replaceChildren(new Option(emptyLabel, ""), ...items.map(x => new Option(x, x)));
 }
 
 window.onStationChange = () => {
@@ -335,25 +368,6 @@ window.onFrontChange = () => {
 
 
 
-function getFiltered() {
-  const d = document.getElementById("fltDate").value;
-  const w = document.getElementById("fltWorkshop").value;
-  const f = document.getElementById("fltFront").value;
-  const s = document.getElementById("fltSched").value;
-  const t = document.getElementById("fltTime").value;
-
-  return ENTRIES.filter(r =>
-    (r.station || "Восточная") === CURRENT_STATION &&
-    (!d || r.work_date === d) &&
-    (!w || r.workshop === w) &&
-    (!f || r.front === f) &&
-    (!s || r.on_schedule === s) &&
-    (!t || r.time_status === t)
-  );
-}
-
-
-
 let TASK_SOUND_ENABLED = true;
 const NOTIFIED_TASKS = new Set(); 
 
@@ -361,8 +375,7 @@ let ACTIVE_TASK_WS_FILTER = "ALL";
 
 window.selectActiveTaskWorkshop = (ws) => {
   ACTIVE_TASK_WS_FILTER = ws;
-  window.renderTable();
-  ACTIVE_TASK_WS_FILTER = "ALL";
+  drawJournal();
 };
 
 
@@ -448,7 +461,8 @@ function getTaskDeadlineInfo(task) {
 
 
 
-window.renderTable = () => {
+function drawJournal() {
+  if (!dataReady) return;
   const isAdmin = CURRENT_USER?.role === "admin";
   const canEdit = canEditStation(CURRENT_STATION);
   const canExport = isAdmin || !!CURRENT_USER?.permissions?.can_export;
@@ -458,11 +472,9 @@ window.renderTable = () => {
   document.getElementById("btnExportCsv")?.classList.toggle("hidden", !canExport);
   document.getElementById("thActions")?.classList.toggle("hidden", !canEdit);
 
-  const stationEntries = ENTRIES.filter(r => (r.station || "Восточная") === CURRENT_STATION);
-  document.getElementById("stTotal").textContent = stationEntries.length;
-
-  // 1. Карточки открытых задач ("В работе")
-  const openTasks = stationEntries.filter(r => !r.end_at || !r.end_at.trim());
+  document.getElementById("btnExportXlsx").classList.toggle("hidden", !canExport);
+  document.getElementById("stTotal").textContent = tasks.count;
+  const openTasks = tasks.items;
   const panel = document.getElementById("activeTasksPanel");
   const grid = document.getElementById("activeTasksGrid");
   if (panel && grid) {
@@ -571,43 +583,28 @@ window.renderTable = () => {
   }
 
   // 2. Расчёт статистики и KPI
-  const rows = getFiltered();
-  const elShown = document.getElementById("stShown");
-  if (elShown) elShown.textContent = rows.length;
-
-  document.getElementById("stShown").textContent = rows.length;
-
-  const schedOk = rows.filter(r => r.on_schedule === "Да").length;
-  const timeOk = rows.filter(r => r.time_status === "Выполнено").length;
-  const sumPlan = rows.reduce((a, b) => a + (b.plan_wagons || 0), 0);
-  const sumFact = rows.reduce((a, b) => a + (b.fact_wagons || 0), 0);
-
-  const schedPctNum = rows.length ? (schedOk / rows.length) * 100 : 0;
-  const timePctNum = rows.length ? (timeOk / rows.length) * 100 : 0;
+  const {total, schedOk, timeOk, planW:sumPlan, factW:sumFact} = summary;
+  document.getElementById("stShown").textContent = total;
+  const schedPctNum = total ? (schedOk / total) * 100 : 0;
+  const timePctNum = total ? (timeOk / total) * 100 : 0;
   const wagonPctNum = sumPlan > 0 ? (sumFact / sumPlan) * 100 : 0;
-  const clientAgreeNum = rows.length ? (schedPctNum + timePctNum + wagonPctNum) / 3 : 0;
+  const clientAgreeNum = total ? (schedPctNum + timePctNum + wagonPctNum) / 3 : 0;
 
   document.getElementById("stSchedPct").textContent = schedPctNum.toFixed(2) + "%";
   document.getElementById("stTimePct").textContent = timePctNum.toFixed(2) + "%";
   document.getElementById("stWagonPct").textContent = wagonPctNum.toFixed(2) + "%";
   document.getElementById("stClientAgree").textContent = clientAgreeNum.toFixed(2) + "%";
 
-  // 3. Ограничение до 150 строк для плавной работы
-  const visibleRows = SHOW_ALL_ROWS ? rows : rows.slice(0, 150);
+  const visibleRows = ENTRIES;
   const limitBar = document.getElementById("tableLimitBar");
-  if (limitBar) {
-    if (rows.length > 150) {
-      limitBar.innerHTML = `
-        <span>Показано <b>${visibleRows.length}</b> из <b>${rows.length}</b> записей</span>
-        <button type="button" class="secondary sm" onclick="toggleShowAllRows()">
-          ${SHOW_ALL_ROWS ? "Свернуть до первых 150" : `Показать все ${rows.length} строк`}
-        </button>
-      `;
-    } else {
-      limitBar.innerHTML = `<span>Показано записей: <b>${rows.length}</b></span>`;
-    }
+  limitBar.textContent = "Показано " + visibleRows.length + " из " + total;
+  if (nextCursor) {
+    const more = document.createElement("button");
+    more.className = "secondary sm";
+    more.textContent = "Загрузить ещё";
+    more.onclick = () => loadPage(true);
+    limitBar.append(more);
   }
-
 
   const quickMeta = document.getElementById("accQuickMeta");
     if (quickMeta) {
@@ -672,11 +669,11 @@ window.renderTable = () => {
 
 window.resetFilters = () => {
   document.getElementById("fltDate").value = "";
+  document.getElementById("fltUntil").value = "";
   document.getElementById("fltWorkshop").value = "";
-  window.onFilterWorkshopChange(); // Сбросит и заблокирует fltFront, затем вызовет renderTable()
   document.getElementById("fltSched").value = "";
   document.getElementById("fltTime").value = "";
-  window.renderTable();
+  window.onFilterWorkshopChange();
 };
 
 
@@ -931,14 +928,13 @@ window.saveRecord = async () => {
 
 
   try {
-    let saved;
     if (editId) {
-      saved = await api(`/api/wagon/entries/${editId}`, { method: "PUT", headers: versionHeaders(editRevision), body: JSON.stringify(payload) });
+      await api(`/api/wagon/entries/${editId}`, { method: "PUT", headers: versionHeaders(editRevision), body: JSON.stringify(payload) });
     } else {
-      saved = await api("/api/wagon/entries", { method: "POST", body: JSON.stringify(payload) });
+      await api("/api/wagon/entries", { method: "POST", body: JSON.stringify(payload) });
     }
     closeForm();
-    applyChange(saved._id, saved);
+    await loadPage();
   } catch (e) {
     alert(e.message);
   }
@@ -954,40 +950,17 @@ window.deleteRecord = async (id) => {
   if (!confirm("Удалить эту запись?")) return;
   try {
     await api(`/api/wagon/entries/${id}`, { method: "DELETE", headers: versionHeaders(ENTRIES.find(r => r._id === id)?.revision) });
-    applyChange(id, null);
+    await loadPage();
   } catch (e) {
     alert(e.message);
   }
 };
 
-window.exportCSV = () => {
-  const rows = getFiltered();
-  const headers = [
-    "Дата", "Цех", "Фронт", "Время по графику", "По графику", "Причина графика",
-    "Начало", "Конец", "План время", "Факт время", "Итог по времени",
-    "Причина обработки", "План вагонов", "Факт вагонов", "Вагоны %",
-    "Итог вагоны", "Род ПС", "Причина заявки"
-  ];
-  const lines = [headers.join(";")];
-
-  rows.forEach(r => {
-    lines.push([
-      r.work_date, r.workshop, r.front, r.schedule_time, r.on_schedule, r.reason_schedule,
-      r.start_at, r.end_at, r.plan_duration, r.fact_duration, r.time_status, r.reason_process,
-      r.plan_wagons, r.fact_wagons, r.wagon_pct + "%", r.wagon_status, r.wagon_type, r.reason_request
-    ].map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";"));
-  });
-
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "wagon_journal.csv";
-  a.click();
+window.exportCSV = (fmt = "csv") => {
+  const params = journalParams();
+  params.set("fmt",fmt);
+  window.location.assign("/api/wagon/export?" + params);
 };
-
-
-
-
 
 window.onStartChange = () => {
   const startInput = document.getElementById("fStart");
@@ -1170,7 +1143,7 @@ window.confirmCloseTask = async () => {
   }
 
   try {
-    const saved = await api(`/api/wagon/entries/${id}/close`, {
+    await api(`/api/wagon/entries/${id}/close`, {
       headers: versionHeaders(closeRevision),
       method: "POST",
       body: JSON.stringify({
@@ -1185,7 +1158,7 @@ window.confirmCloseTask = async () => {
       }),
     });
     closeFinishModal();
-    applyChange(id, saved);
+    await loadPage();
   } catch (e) {
     alert(e.message);
   }
@@ -1315,16 +1288,14 @@ window.commitExcelImport = async () => {
 
 
 setInterval(() => {
-  if (typeof window.renderTable === "function") {
-    window.renderTable();
-  }
+  drawJournal();
 }, 60000);
 
 // Повтор мягкого звука каждые 15 секунд, пока есть открытые задачи в зоне +30 мин или с просрочкой
 setInterval(() => {
   if (!TASK_SOUND_ENABLED || !Array.isArray(ENTRIES)) return;
 
-  const openTasks = ENTRIES.filter(
+  const openTasks = tasks.items.filter(
     r => r.station === CURRENT_STATION && (!r.end_at || !r.end_at.trim())
   );
 

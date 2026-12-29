@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .db.database import engine, init_db
 @asynccontextmanager
 async def lifespan(app):
     init_db()
+    logging.getLogger("uvicorn.error").info("Journal database %s", engine.dialect.name)
     await bootstrap_first_admin()
     yield
     engine.dispose()

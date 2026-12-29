@@ -1,10 +1,11 @@
-let ALL_ENTRIES = [];
+import {api} from "./api.js";
 let ALL_STATIONS = [];
+const escapeText = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
-export function initAnalytics(entries, refs) {
-  ALL_ENTRIES = entries || [];
-  ALL_STATIONS = Object.keys(refs?.stations || {});
+export function initAnalytics(stations, canExport) {
+  ALL_STATIONS = stations;
   renderAnalyticsLayout();
+  document.querySelectorAll("#viewAnalytics .exportReport").forEach(el => el.hidden = !canExport);
   renderAnalyticsData();
 }
 
@@ -12,7 +13,7 @@ function renderAnalyticsLayout() {
   const container = document.getElementById("viewAnalytics");
   if (!container) return;
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString("sv-SE");
   container.innerHTML = `
     <div class="card toolbar">
       <div>
@@ -27,7 +28,7 @@ function renderAnalyticsLayout() {
         <label>Станция</label>
         <select id="anStation" onchange="window.updateAnalytics()">
           <option value="ALL">Все доступные станции</option>
-          ${ALL_STATIONS.map(st => `<option value="${st}">${st}</option>`).join("")}
+          ${ALL_STATIONS.map(st => `<option value="${escapeText(st)}">${escapeText(st)}</option>`).join("")}
         </select>
       </div>
       <div style="display:flex; gap:6px;">
@@ -36,7 +37,8 @@ function renderAnalyticsLayout() {
         <button type="button" class="secondary" onclick="window.setAnalyticsPeriod(30)">30 дней</button>
       </div>
       <div class="toolbar-actions">
-        <button type="button" class="secondary" onclick="window.exportAnalyticsCSV()">Экспорт рапорта (CSV)</button>
+        <button type="button" class="secondary exportReport" onclick="window.exportAnalyticsCSV()">CSV</button>
+        <button type="button" class="secondary exportReport" onclick="window.exportAnalyticsCSV('xlsx')">Excel</button>
       </div>
     </div>
 
@@ -101,7 +103,7 @@ function renderAnalyticsLayout() {
 window.setAnalyticsPeriod = (daysBack) => {
   const to = new Date();
   const from = new Date();
-  from.setDate(to.getDate() - daysBack);
+  from.setDate(to.getDate() - Math.max(0, daysBack - 1));
   const pad = (n) => String(n).padStart(2, "0");
   const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
@@ -112,54 +114,45 @@ window.setAnalyticsPeriod = (daysBack) => {
 
 window.updateAnalytics = () => renderAnalyticsData();
 
-function getAnalyticsGroups() {
-  const dFrom = document.getElementById("anDateFrom")?.value || "";
-  const dTo = document.getElementById("anDateTo")?.value || "";
-  const stFilter = document.getElementById("anStation")?.value || "ALL";
-
-  const rows = ALL_ENTRIES.filter(r => {
-    const st = r.station || "Станция 1";
-    return (stFilter === "ALL" || st === stFilter) &&
-      (!dFrom || r.work_date >= dFrom) &&
-      (!dTo || r.work_date <= dTo);
-  });
-
-  const groups = {};
-  rows.forEach(r => {
-    const key = `${r.station || "Станция 1"}|||${r.workshop}`;
-    if (!groups[key]) {
-      groups[key] = {
-        station: r.station || "Станция 1",
-        workshop: r.workshop,
-        total: 0,
-        schedOk: 0,
-        timeOk: 0,
-        planW: 0,
-        factW: 0
-      };
-    }
-    const g = groups[key];
-    g.total++;
-    if (r.on_schedule === "Да") g.schedOk++;
-    if (r.time_status === "Выполнено") g.timeOk++;
-    g.planW += (r.plan_wagons || 0);
-    g.factW += (r.fact_wagons || 0);
-  });
-
-  return { rows, groupList: Object.values(groups) };
+function reportParams() {
+  const params = new URLSearchParams();
+  const station = document.getElementById("anStation").value;
+  if (station !== "ALL") params.set("station",station);
+  const since = document.getElementById("anDateFrom").value;
+  const until = document.getElementById("anDateTo").value;
+  if (since) params.set("since",since);
+  if (until) params.set("until",until);
+  return params;
 }
 
+function countReasons(rows) {
+  const counts = Object.create(null);
+  for (const {reason,n} of rows) counts[reason] = (counts[reason] || 0) + n;
+  return counts;
+}
 
+let reportRequest;
+let reasons = [];
+async function renderAnalyticsData() {
+  reportRequest?.abort();
+  const controller = reportRequest = new AbortController();
+  reasons = [];
+  for (const id of ["anKpiGrid","anTopReasons","anWorkshopBars","anReportBody","anParetoContainer"])
+    document.getElementById(id).replaceChildren();
+  const grid = document.getElementById("anKpiGrid");
+  grid.textContent = "Загрузка…";
+  try {
+    const result = await api("/api/wagon/analytics?" + reportParams(), {signal:controller.signal});
+    if (controller !== reportRequest) return;
+    reasons = result.reasons;
+    drawAnalytics(result);
+  } catch (err) {
+    if (controller === reportRequest) grid.textContent = err.message;
+  }
+}
 
-function renderAnalyticsData() {
-  const { rows, groupList } = getAnalyticsGroups();
-
-  const total = rows.length;
-  const schedOk = rows.filter(r => r.on_schedule === "Да").length;
-  const timeOk = rows.filter(r => r.time_status === "Выполнено").length;
-  const planW = rows.reduce((s, r) => s + (r.plan_wagons || 0), 0);
-  const factW = rows.reduce((s, r) => s + (r.fact_wagons || 0), 0);
-
+function drawAnalytics({groups:groupList, totals}) {
+  const {total,schedOk,timeOk,planW,factW} = totals;
   const schedPctNum = total > 0 ? (schedOk / total) * 100 : 0;
   const timePctNum = total > 0 ? (timeOk / total) * 100 : 0;
   const wagonPctNum = planW > 0 ? (factW / planW) * 100 : 0;
@@ -173,21 +166,13 @@ function renderAnalyticsData() {
     <div class="stat-box" style="border-top-color:#a78bfa;"><div class="title">Клиентское соглашение</div><div class="val num">${clientAgreeNum.toFixed(2)}%</div></div>
   `;
 
-  const reasonCounts = {};
-  rows.forEach(r => {
-    [r.reason_schedule, r.reason_process, r.reason_request].forEach(reason => {
-      if (reason && reason.trim()) {
-        reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
-      }
-    });
-  });
-
+  const reasonCounts = countReasons(reasons);
   const top5 = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1]).slice(0, 5);
   const maxReason = top5.length ? top5[0][1] : 1;
   document.getElementById("anTopReasons").innerHTML = top5.length ? top5.map(([name, count]) => `
     <div style="margin-bottom:10px;">
       <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-        <span>${name}</span><b class="num neg">${count}</b>
+        <span>${escapeText(name)}</span><b class="num neg">${count}</b>
       </div>
       <div style="background:var(--line-soft); height:6px; border-radius:3px; overflow:hidden;">
         <div style="background:var(--loss); width:${(count / maxReason) * 100}%; height:100%;"></div>
@@ -200,7 +185,7 @@ function renderAnalyticsData() {
     return `
       <div style="margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-          <span><b>${g.workshop}</b> <span class="muted">(${g.station})</span></span><b class="num pos">${wPct.toFixed(1)}%</b>
+          <span><b>${escapeText(g.workshop)}</b> <span class="muted">(${escapeText(g.station)})</span></span><b class="num pos">${wPct.toFixed(1)}%</b>
         </div>
         <div style="background:var(--line-soft); height:6px; border-radius:3px; overflow:hidden;">
           <div style="background:var(--gain); width:${wPct}%; height:100%;"></div>
@@ -217,8 +202,8 @@ function renderAnalyticsData() {
 
     return `
       <tr>
-        <td>${g.station}</td>
-        <td><b>${g.workshop}</b></td>
+        <td>${escapeText(g.station)}</td>
+        <td><b>${escapeText(g.workshop)}</b></td>
         <td>${g.total}</td>
         <td>${g.schedOk}</td>
         <td>${gSched.toFixed(2)}%</td>
@@ -232,47 +217,21 @@ function renderAnalyticsData() {
     `;
   }).join("");
 
-  renderParetoChart(rows);
+  renderParetoChart(reasons);
 }
 
 
 
 
 
-window.exportAnalyticsCSV = () => {
-  const { groupList } = getAnalyticsGroups();
-  const headers = [
-    "Станция", "Цех", "Всего подач", "По графику (Да)", "График %",
-    "Время (Вып.)", "Время %", "План ваг.", "Факт ваг.", "Вагоны %",
-    "Клиентское соглашение"
-  ];
-  const lines = [headers.join(";")];
-
-  groupList.forEach(g => {
-    const gSched = g.total > 0 ? (g.schedOk / g.total) * 100 : 0;
-    const gTime = g.total > 0 ? (g.timeOk / g.total) * 100 : 0;
-    const gWagon = g.planW > 0 ? (g.factW / g.planW) * 100 : 0;
-    const gAgree = g.total > 0 ? ((gSched + gTime + gWagon) / 3).toFixed(2) + "%" : "0.00%";
-
-    lines.push([
-      g.station, g.workshop, g.total, g.schedOk, gSched.toFixed(2) + "%",
-      g.timeOk, gTime.toFixed(2) + "%", g.planW, g.factW, gWagon.toFixed(2) + "%", gAgree
-    ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(";"));
-  });
-
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "wagon_report.csv";
-  a.click();
+window.exportAnalyticsCSV = (fmt = "csv") => {
+  const params = reportParams();
+  params.set("report","true");
+  params.set("fmt",fmt);
+  window.location.assign("/api/wagon/export?" + params);
 };
 
-
-
-window.updateParetoOnly = () => {
-  const { rows } = getAnalyticsGroups();
-  renderParetoChart(rows);
-};
+window.updateParetoOnly = () => renderParetoChart(reasons);
 
 function renderParetoChart(periodRows) {
   const container = document.getElementById("anParetoContainer");
@@ -282,22 +241,14 @@ function renderParetoChart(periodRows) {
   const currentWs = wsSelect.value || "ALL";
   const workshops = [...new Set(periodRows.map(r => r.workshop).filter(Boolean))];
   wsSelect.innerHTML = `<option value="ALL">Все цеха (${workshops.length})</option>` +
-    workshops.map(w => `<option value="${w}" ${w === currentWs ? "selected" : ""}>Цех: ${w}</option>`).join("");
+    workshops.map(w => `<option value="${escapeText(w)}" ${w === currentWs ? "selected" : ""}>Цех: ${escapeText(w)}</option>`).join("");
 
   const activeWs = wsSelect.value;
   const filteredRows = activeWs === "ALL"
     ? periodRows
     : periodRows.filter(r => r.workshop === activeWs);
 
-  const counts = {};
-  filteredRows.forEach(r => {
-    [r.reason_schedule, r.reason_process, r.reason_request].forEach(reason => {
-      if (reason && reason.trim()) {
-        counts[reason] = (counts[reason] || 0) + 1;
-      }
-    });
-  });
-
+  const counts = countReasons(filteredRows);
   const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   if (sorted.length === 0) {
     container.innerHTML = `<p style="color:var(--muted); font-size:13px; padding:16px 0;">Нет отклонений для построения диаграммы Парето.</p>`;
@@ -361,21 +312,21 @@ function renderParetoChart(periodRows) {
 
     barsSvg += `
       <rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="#6aa3ff" fill-opacity="0.85" rx="3" style="cursor:pointer;">
-        <title>${it.name}\nСлучаев: ${it.count} (${it.sharePct.toFixed(1)}%)\nНакопленный итог: ${it.cumPct.toFixed(1)}%</title>
+        <title>${escapeText(it.name)}\nСлучаев: ${it.count} (${it.sharePct.toFixed(1)}%)\nНакопленный итог: ${it.cumPct.toFixed(1)}%</title>
       </rect>
       <text x="${cx}" y="${barY - 5}" text-anchor="middle" font-size="11" font-weight="600" fill="#e8ece9">${it.count}</text>
     `;
 
     dotsSvg += `
       <circle cx="${cx}" cy="${ptY}" r="4.5" fill="#e3b04b" stroke="#182026" stroke-width="1.5" style="cursor:pointer;">
-        <title>${it.name}\nНакопленный %: ${it.cumPct.toFixed(1)}%</title>
+        <title>${escapeText(it.name)}\nНакопленный %: ${it.cumPct.toFixed(1)}%</title>
       </circle>
     `;
 
     labelsSvg += `
       <text x="${cx}" y="${padT + chartH + 14}" text-anchor="end" font-size="11" fill="#8e9ca5"
             transform="rotate(-32 ${cx} ${padT + chartH + 14})">
-        <title>${it.name}</title>${shortName}
+        <title>${escapeText(it.name)}</title>${escapeText(shortName)}
       </text>
     `;
   });

@@ -20,7 +20,16 @@ PostgreSQL stores station, shift date and start sort key alongside the JSON payl
 
 ## API and client
 
-GET /api/wagon/entries?limit=150&since=2026-01-01&until=2026-01-31 accepts optional station and inclusive dates. Pass next_cursor back as the URL-encoded cursor with the same filters and limit (1–1000). Omit limit for the legacy array response. Pages are independent reads, not a frozen snapshot. The UI loads all accessible pages for accurate historical analytics and exports. Individual writes update the current tab locally. Refresh to see other users' edits. Hard-refresh cached JavaScript when switching versions.
+GET /api/wagon/entries?limit=150&since=2026-01-01&until=2026-01-31 accepts optional station and inclusive dates. Pass next_cursor back as the URL-encoded cursor with the same filters and limit (1–1000). Omit limit for the legacy array response. Pages are independent reads, not a frozen snapshot. The journal initially requests the latest 150 rows for the selected station. Select a date range and apply workshop, front or status filters to narrow it. Load additional pages on demand. Individual writes refresh the current filters from page one. Other users’ changes require a refresh. Reload cached JavaScript after updating.
+
+## Stage 1.5
+
+Run python -m backend.app.db.database from the project root using the same environment as the server. It prints the configured dialect without opening a connection. Check the Journal database line in the Uvicorn startup log to confirm the running process. This update adds no migration beyond 001_journal.
+
+- /api/wagon/summary aggregates all matching records. /api/wagon/open-tasks uses station only, independent of dates. All open tasks are loaded to preserve deadline alerts.
+- /api/wagon/analytics groups rows by station and workshop and counts delay reasons. Reports run when the analytics tab opens. The client calculates percentages from aggregate counts.
+- /api/wagon/export supports fmt=xlsx or fmt=csv. Journal exports require station. Use report=true for grouped analytics. Exports run synchronously in worker threads, spool large files to temporary storage and require export permission. Report exports also require analytics access.
+- DB_SLOW_MS sets the SQL execution warning threshold in milliseconds (default 250, 0 disables). Timings exclude result fetching and rendering. Review slow warnings and endpoint response times before increasing the worker count.
 
 ## Scheduled PostgreSQL backups
 
