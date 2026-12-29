@@ -36,8 +36,19 @@ def encode(value):
     raise TypeError(type(value).__name__)
 
 
+pool = {}
+if URL.startswith("postgresql"):
+    pool = dict(
+        pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "2")),
+        pool_timeout=10,
+        pool_recycle=1800,
+    )
 engine = create_engine(
-    URL, pool_pre_ping=True, json_serializer=lambda v: json.dumps(v, default=encode)
+    URL,
+    **pool,
+    pool_pre_ping=True,
+    json_serializer=lambda v: json.dumps(v, default=encode),
 )
 metadata = MetaData()
 
@@ -69,6 +80,12 @@ Index("ix_events_time", audit.c.data["created_at"].as_string())
 
 
 def init_db():
+    if engine.dialect.name == "postgresql":
+        from alembic.runtime.migration import MigrationContext
+
+        with engine.connect() as conn:
+            if MigrationContext.configure(conn).get_current_revision() != "001_journal":
+                raise RuntimeError("Run python -m alembic upgrade head first")
     metadata.create_all(engine)
     for t in metadata.tables.values():
         for index in t.indexes:
@@ -149,7 +166,8 @@ class Collection:
         def save():
             if rows:
                 with engine.begin() as conn:
-                    conn.execute(self.table.insert(), rows)
+                    for offset in range(0, len(rows), 500):
+                        conn.execute(self.table.insert(), rows[offset : offset + 500])
 
         await asyncio.to_thread(save)
         return [r["_id"] for r in rows]

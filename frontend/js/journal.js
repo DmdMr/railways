@@ -225,9 +225,31 @@ window.logout = async () => {
 
 async function loadAll() {
   REFS = await api("/api/wagon/refs");
-  ENTRIES = await api("/api/wagon/entries");
+  const entries = new Map();
+  const params = new URLSearchParams({ limit: "1000" });
+  while (true) {
+    const page = await api("/api/wagon/entries?" + params);
+    for (const row of page.items) entries.set(row._id, row);
+    if (!page.next_cursor) break;
+    params.set("cursor", page.next_cursor);
+  }
+  ENTRIES = [...entries.values()];
   renderStationTabs();
   populateStaticSelects();
+  refreshViews();
+}
+
+function applyChange(id, saved) {
+  ENTRIES = ENTRIES.filter(row => row._id !== id);
+  if (saved) {
+    ENTRIES.push(saved);
+    ENTRIES.sort((a, b) => b.work_date.localeCompare(a.work_date) ||
+      (b.start_at || "").localeCompare(a.start_at || "") || b._id.localeCompare(a._id));
+  }
+  refreshViews();
+}
+
+function refreshViews() {
   renderTable();
 
     const canSeeAnalytics = CURRENT_USER?.role === "admin" || !!CURRENT_USER?.permissions?.can_view_analytics;
@@ -909,13 +931,14 @@ window.saveRecord = async () => {
 
 
   try {
+    let saved;
     if (editId) {
-      await api(`/api/wagon/entries/${editId}`, { method: "PUT", headers: versionHeaders(editRevision), body: JSON.stringify(payload) });
+      saved = await api(`/api/wagon/entries/${editId}`, { method: "PUT", headers: versionHeaders(editRevision), body: JSON.stringify(payload) });
     } else {
-      await api("/api/wagon/entries", { method: "POST", body: JSON.stringify(payload) });
+      saved = await api("/api/wagon/entries", { method: "POST", body: JSON.stringify(payload) });
     }
     closeForm();
-    await loadAll();
+    applyChange(saved._id, saved);
   } catch (e) {
     alert(e.message);
   }
@@ -931,7 +954,7 @@ window.deleteRecord = async (id) => {
   if (!confirm("Удалить эту запись?")) return;
   try {
     await api(`/api/wagon/entries/${id}`, { method: "DELETE", headers: versionHeaders(ENTRIES.find(r => r._id === id)?.revision) });
-    await loadAll();
+    applyChange(id, null);
   } catch (e) {
     alert(e.message);
   }
@@ -1147,7 +1170,7 @@ window.confirmCloseTask = async () => {
   }
 
   try {
-    await api(`/api/wagon/entries/${id}/close`, {
+    const saved = await api(`/api/wagon/entries/${id}/close`, {
       headers: versionHeaders(closeRevision),
       method: "POST",
       body: JSON.stringify({
@@ -1162,7 +1185,7 @@ window.confirmCloseTask = async () => {
       }),
     });
     closeFinishModal();
-    await loadAll();
+    applyChange(id, saved);
   } catch (e) {
     alert(e.message);
   }

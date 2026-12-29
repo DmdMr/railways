@@ -73,4 +73,13 @@ with TestClient(app) as c:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sorted(pool.map(update, [1, 2])) == [200, 409]
+    page = c.get(url, params={"limit": 1}).json()
+    assert page["next_cursor"]
+    second = c.get(url, params={"limit": 1, "cursor": page["next_cursor"]}).json()
+    assert second["next_cursor"] is None
+    assert second["items"][0]["_id"] != page["items"][0]["_id"]
+    assert c.get(url, params={"station": "missing"}).json() == []
+    assert c.get(url, params={"since": "2026-01-02"}).json() == []
+    assert c.get(url, params={"limit": 10, "cursor": "bad"}).status_code == 422
+    assert c.get(url, params={"limit": 1001}).status_code == 422
     print("OK")

@@ -5,8 +5,17 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 
 import openpyxl
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
+from pydantic import BaseModel, field_validator
 
 from backend.app.auth import (
     hash_password,
@@ -23,6 +32,7 @@ from backend.app.db.database import (
     wagon_journal_collection,
 )
 from backend.app.db.database import rename_station as rename_in_db
+from backend.app.db.pages import read_entries
 
 router = APIRouter(prefix="/api/wagon", tags=["Wagon Journal"])
 
@@ -418,6 +428,12 @@ def calculate_entry_metrics(data: dict) -> dict:
 class JournalPayload(BaseModel):
     station: str = "Восточная"
     work_date: str
+
+    @field_validator("work_date")
+    @classmethod
+    def valid_day(cls, value):
+        return date.fromisoformat(value).isoformat()
+
     workshop: str
     front: str
     schedule_time: str
@@ -485,17 +501,25 @@ async def update_references(
 
 
 @router.get("/entries")
-async def list_entries(user=Depends(require_current_user)):
+async def list_entries(
+    station: str | None = None,
+    since: date | None = None,
+    until: date | None = None,
+    cursor: str | None = Query(None, max_length=1024),
+    limit: int | None = Query(None, ge=1, le=1000),
+    user=Depends(require_current_user),
+):
+    if (cursor is not None and limit is None) or (since and until and since > until):
+        raise HTTPException(422, "Invalid page or date range")
     perms = get_user_permissions(user)
-    query = {}
-    if not perms["is_admin"]:
-        allowed = [k for k, v in perms["stations"].items() if v in ("view", "edit")]
-        query["station"] = {"$in": allowed}
-    items = [doc async for doc in wagon_journal_collection.find(query)]
-    items.sort(
-        key=lambda x: (x.get("work_date", ""), x.get("start_at", "")), reverse=True
+    allowed = (
+        None
+        if perms["is_admin"]
+        else [k for k, v in perms["stations"].items() if v in ("view", "edit")]
     )
-    return items
+    return await asyncio.to_thread(
+        read_entries, allowed, station, since, until, cursor, limit
+    )
 
 
 @router.post("/entries")
