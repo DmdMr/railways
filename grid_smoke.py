@@ -54,6 +54,15 @@ def main():
                 "response",
                 lambda r: print(r.status, r.url) if r.status >= 400 else None,
             )
+            page.add_init_script("""
+                const set = Storage.prototype.setItem;
+                const get = Storage.prototype.getItem;
+                Storage.prototype.getItem = function(key) {
+                    if (key.startsWith("railways.grid.") && !get.call(this,key))
+                        set.call(this,key,'{"order":[]}');
+                    return get.call(this,key);
+                };
+            """)
             page.goto(url)
             page.fill("#loginUser", "demo")
             page.fill("#loginPass", pw)
@@ -68,6 +77,19 @@ def main():
                 page.locator("tr[data-index]").first.bounding_box(),
                 page.locator("tr[data-index]").count(),
             )
+            assert page.locator(".sheetResize").count() == 18
+            header = page.locator("#journalMainTable th").nth(1)
+            rect = header.bounding_box()
+            x, y = rect["x"] + rect["width"] - 5, rect["y"] + 15
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + 70, y, steps=8)
+            page.mouse.up()
+            assert abs(header.bounding_box()["width"] - rect["width"] - 70) < 2
+            cell.click()
+            page.keyboard.type("35")
+            assert cell.locator("input").input_value() == "35"
+            page.keyboard.press("Escape")
             cell.dblclick()
             page.keyboard.press("Control+a")
             page.keyboard.type("wrong")

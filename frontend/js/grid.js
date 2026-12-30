@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { editing, markRows, compareVersions } from "./live.js";
+import { editing, markRows, compareVersions } from "./live.js?v=31";
 
 const keys = ("work_date workshop front schedule_time on_schedule reason_schedule start_at end_at plan_duration fact_duration time_status reason_process plan_wagons fact_wagons wagon_pct wagon_status wagon_type reason_request").split(" ");
 const writable = new Set(["work_date","reason_schedule","start_at","end_at","reason_process","plan_wagons","fact_wagons","wagon_type","reason_request"]);
@@ -55,6 +55,7 @@ function layout(){
     if(editable(c)) th.className="sheetWritable";
     const handle=document.createElement("span");
     handle.className="sheetResize";
+    handle.title="Потяните для изменения ширины · двойной щелчок для сброса";
     handle.onpointerdown=e=>{
       e.preventDefault();
       const x=e.clientX, width=preferences.widths[c];
@@ -106,6 +107,20 @@ function layout(){
 
 function defaults(){
   return {order:keys.map((_,i)=>i),hidden:[],widths:[...widths],freeze:true};
+}
+function loadLayout(){
+  try{
+    const saved=JSON.parse(localStorage.getItem(storageKey));
+    const valid=i=>Number.isInteger(i)&&i>=0&&i<keys.length;
+    if(saved && Array.isArray(saved.order) && saved.order.length===keys.length &&
+       saved.order.every(valid) && new Set(saved.order).size===keys.length &&
+       Array.isArray(saved.hidden) && saved.hidden.length<keys.length && saved.hidden.every(valid) &&
+       Array.isArray(saved.widths) && saved.widths.length===keys.length &&
+       saved.widths.every(w=>Number.isFinite(w)&&w>=90&&w<=540) && typeof saved.freeze==="boolean"){
+      return saved;
+    }
+  }catch{ /* Storage can be unavailable or contain malformed JSON. */ }
+  return defaults();
 }
 function spacer(count){
   if(!count) return;
@@ -358,10 +373,10 @@ export function showGrid(items,old,config){
   const changedUser=storageKey!=="railways.grid.v1."+config.user;
   const selected=active?rows.slice(Math.min(anchor.r,active.r),Math.max(anchor.r,active.r)+1):[];
   context=config;rows=items;previous=old;
-  if(!same){undo=null;undoButton.disabled=true;message("Двойной щелчок — правка");wrap.scrollTop=0}
+  if(!same){undo=null;undoButton.disabled=true;message("Enter или двойной щелчок — правка");wrap.scrollTop=0}
   if(changedUser){
     storageKey="railways.grid.v1."+config.user;
-    try{preferences=JSON.parse(localStorage.getItem(storageKey))||defaults()}catch{preferences=defaults()}
+    preferences=loadLayout();
     layout();
   }else{
     const r=rows.findIndex(row=>row._id===current),a=rows.findIndex(row=>row._id===origin);

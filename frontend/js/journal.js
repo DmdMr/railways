@@ -1,5 +1,5 @@
-import {showGrid, deferGrid, clearGrid} from "./grid.js";
-import {watch, editing, compareVersions} from "./live.js";
+import {showGrid, deferGrid, clearGrid} from "./grid.js?v=31";
+import {watch, editing, compareVersions} from "./live.js?v=31";
 import { api } from "./api.js";
 import { initAdmin } from "./admin.js";
 
@@ -304,8 +304,16 @@ async function loadPage(more = false, background = false) {
     tasks = unfinished;
     dataReady = true;
     drawJournal(previous);
+    const error = document.getElementById("sheetLoadError");
+    if (error) error.hidden = true;
   } catch (err) {
     if (activeRequest !== request) return;
+    console.error("Journal load or render failed", err);
+    const error = document.getElementById("sheetLoadError");
+    if (error) {
+      error.textContent = "Не удалось обновить журнал. " + err.message;
+      error.hidden = false;
+    }
     bar.textContent = err.message + " ";
     const retry = document.createElement("button");
     retry.textContent = "Повторить";
@@ -405,12 +413,14 @@ window.selectActiveTaskWorkshop = (ws) => {
 
 
 // Мягкий двойной перезвон без резких звуков
+let taskAudio;
 function playGentleChime(isUrgent = false) {
-  if (!TASK_SOUND_ENABLED) return;
+  if (!TASK_SOUND_ENABLED || navigator.userActivation?.hasBeenActive === false) return;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = taskAudio ??= new AudioCtx();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const notes = isUrgent ? [523.25, 659.25, 587.33] : [523.25, 659.25]; // До5 -> Ми5 (спокойный мажор)
 
     notes.forEach((freq, i) => {
@@ -497,6 +507,24 @@ function drawJournal(previous = []) {
   document.getElementById("btnImportExcel")?.classList.toggle("hidden", !canEdit);
   document.getElementById("btnExportCsv")?.classList.toggle("hidden", !canExport);
   document.getElementById("thActions")?.classList.remove("hidden");
+
+  // Show journal rows even if a separate task card or KPI fails to render.
+  const visibleRows = ENTRIES;
+  // 4. Отрисовка строк таблицы (кнопки действий теперь в самом первом столбце слева)
+  const tbody = document.getElementById("journalBody");
+  showGrid(visibleRows, previous, {
+    user: CURRENT_USER.id || CURRENT_USER.username, station: CURRENT_STATION,
+    refs: REFS, canEdit, reload: () => loadPage(false,true)
+  });
+  tbody.onclick = event => {
+    const action = event.target.closest("button")?.dataset;
+    if (action?.history !== undefined) compareVersions(visibleRows[action.history]._id, null, loadPage, false, canEdit);
+    if (action?.edit !== undefined) window.openForm(visibleRows[action.edit]);
+    if (action?.remove !== undefined) window.deleteRecord(visibleRows[action.remove]._id);
+  };
+
+  // 5. Синхронизация верхнего и нижнего горизонтальных скроллбаров
+  setupDualScroll();
 
   document.getElementById("btnExportXlsx").classList.toggle("hidden", !canExport);
   document.getElementById("stTotal").textContent = tasks.count;
@@ -615,7 +643,6 @@ function drawJournal(previous = []) {
   document.getElementById("stWagonPct").textContent = wagonPctNum.toFixed(2) + "%";
   document.getElementById("stClientAgree").textContent = clientAgreeNum.toFixed(2) + "%";
 
-  const visibleRows = ENTRIES;
   const limitBar = document.getElementById("tableLimitBar");
   limitBar.textContent = "Показано " + visibleRows.length + " из " + total;
   if (nextCursor) {
@@ -636,21 +663,7 @@ function drawJournal(previous = []) {
     }
 
 
-  // 4. Отрисовка строк таблицы (кнопки действий теперь в самом первом столбце слева)
-  const tbody = document.getElementById("journalBody");
-  showGrid(visibleRows, previous, {
-    user: CURRENT_USER.id || CURRENT_USER.username, station: CURRENT_STATION,
-    refs: REFS, canEdit, reload: () => loadPage(false,true)
-  });
-  tbody.onclick = event => {
-    const action = event.target.closest("button")?.dataset;
-    if (action?.history !== undefined) compareVersions(visibleRows[action.history]._id, null, loadPage, false, canEdit);
-    if (action?.edit !== undefined) window.openForm(visibleRows[action.edit]);
-    if (action?.remove !== undefined) window.deleteRecord(visibleRows[action.remove]._id);
-  };
 
-  // 5. Синхронизация верхнего и нижнего горизонтальных скроллбаров
-  setupDualScroll();
 };
 
 

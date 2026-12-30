@@ -60,6 +60,14 @@ class RequestTiming:
         return await self.app(scope, receive, timed)
 
 
+class FrontendFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        # Unhashed modules must be revalidated after each deployment.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 app = FastAPI(title="Журнал вагонов", lifespan=lifespan)
 app.add_middleware(RequestTiming)
 app.add_middleware(GZipMiddleware, minimum_size=1500)
@@ -70,5 +78,7 @@ app.include_router(routes.router)
 app.include_router(wagon_routes.router)
 app.mount(
     "/",
-    StaticFiles(directory=Path(__file__).resolve().parents[2] / "frontend", html=True),
+    FrontendFiles(
+        directory=Path(__file__).resolve().parents[2] / "frontend", html=True
+    ),
 )

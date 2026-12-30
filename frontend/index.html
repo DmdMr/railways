@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>" />
   <link rel="stylesheet" href="/css/live.css" />
-  <link rel="stylesheet" href="/css/grid.css" />
+  <link rel="stylesheet" href="/css/grid.css?v=31" />
 </head>
 <body>
 
@@ -164,6 +164,7 @@
 
     <div class="card" style="padding: 12px;">
       <div class="sheetBar">
+        <span id="sheetLoadError" role="alert" hidden></span>
         <span id="sheetAddress">—</span>
         <span id="sheetValue">Выберите ячейку</span>
         <span id="sheetStatus" role="status"></span>
@@ -446,6 +447,6 @@
 </div>
 
 <dialog id="versions" aria-label="История изменений"></dialog>
-<script type="module" src="/js/journal.js"></script>
+<script type="module" src="/js/journal.js?v=31"></script>
 </body>
 </html>

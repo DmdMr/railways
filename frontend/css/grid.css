@@ -23,8 +23,11 @@
 #journalMainTable td.sheetSelected{box-shadow:inset 0 0 0 100px rgba(80,150,250,.16)}
 #journalMainTable td.sheetActive{outline:2px solid var(--focus);outline-offset:-2px}
 #journalMainTable td[data-c] :is(input,select){width:100%;min-width:0;padding:4px;font:inherit;height:32px;color:var(--text);background:var(--bg);user-select:text}
-#journalMainTable .sheetResize{cursor:col-resize;position:absolute;inset:0 0 0 auto;width:8px;touch-action:none}
-#journalMainTable .sheetResize:hover{background:var(--focus)}
+#journalMainTable .sheetResize{cursor:col-resize;position:absolute;inset:0 0 0 auto;width:14px;touch-action:none}
+#journalMainTable .sheetResize::after{content:"";position:absolute;right:3px;top:24%;height:52%;width:3px;background:var(--muted);border-radius:2px}
+#journalMainTable .sheetResize:hover::after{background:var(--focus);width:5px}
+#journalMainTable th:not(:first-child){padding-right:16px}
+#sheetLoadError{color:var(--loss);flex-basis:100%}
 #journalMainTable .sticky-col-left{position:sticky;left:0}
 #journalMainTable .sticky-col-left button{padding:4px 7px;font-size:11.5px}
 #bottomScrollWrap:focus-visible{outline:1px solid var(--focus)}
