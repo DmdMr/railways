@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -268,14 +269,14 @@ def history(uid, station):
         return list(conn.scalars(stmt))
 
 
-def change_entry(existing, revision, fields, actor, action):
+def change_entry(existing, revision, fields, actor, action, *, connection=None):
     """Write the revision and history in one transaction. A lost race writes neither."""
     uid = existing["_id"]
     condition = (
         journal.c._id == uid,
         func.coalesce(journal.c.data["revision"].as_string(), "0") == revision,
     )
-    with engine.begin() as conn:
+    with nullcontext(connection) if connection is not None else engine.begin() as conn:
         if fields is None:
             stmt = journal.delete()
         else:

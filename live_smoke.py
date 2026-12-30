@@ -90,6 +90,26 @@ def exercise(address, password, second_address=None):
                     and restored["revision"] != saved["revision"]
                 )
                 assert len(a.get(item + "/history").json()["versions"]) == 3
+                grid = "/api/wagon/grid"
+                change = dict(
+                    id=uid, revision=restored["revision"], fields={"plan_wagons": 11}
+                )
+                batch = dict(station=station, rows=[change])
+                result = b.patch(grid, json=batch).raise_for_status().json()["items"][0]
+                assert result["plan_wagons"] == 11
+                change.update(revision=result["revision"], fields={"plan_wagons": 0})
+                a.put(
+                    item,
+                    json={**row, "plan_wagons": 9},
+                    headers={"X-Revision": result["revision"]},
+                ).raise_for_status()
+                assert b.patch(grid, json=batch).status_code == 409
+                assert (
+                    a.get(item + "/history").json()["versions"][0]["record"][
+                        "plan_wagons"
+                    ]
+                    == 9
+                )
                 a.patch(rights, json={"stations": {}}).raise_for_status()
                 assert b.get(item + "/history").status_code == 403
                 a.post(path, json=row).raise_for_status()

@@ -3,6 +3,7 @@ import io
 import re
 from datetime import date, datetime, timedelta
 from typing import Literal, Optional
+from uuid import uuid4
 
 import openpyxl
 from fastapi import (
@@ -15,7 +16,8 @@ from fastapi import (
     Request,
     UploadFile,
 )
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 
 from backend.app.api import live
 from backend.app.auth import (
@@ -27,9 +29,12 @@ from backend.app.auth import (
 from backend.app.db import reports
 from backend.app.db.database import (
     app_settings_collection,
+    audit,
     change_entry,
+    engine,
     events,
     history,
+    journal,
     sessions_collection,
     users_collection,
     wagon_journal_collection,
@@ -448,6 +453,153 @@ class JournalPayload(BaseModel):
     fact_wagons: int = 0
     wagon_type: str = ""
     reason_request: str = ""
+
+
+class GridChange(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    revision: str = Field(min_length=1, max_length=128)
+    fields: dict[str, str | int] = Field(min_length=1, max_length=9)
+
+
+class GridBatch(BaseModel):
+    station: str
+    rows: list[GridChange] = Field(min_length=1, max_length=200)
+
+
+def validate_grid_change(row, fields, refs, admin):
+    editable = {
+        "work_date",
+        "start_at",
+        "end_at",
+        "plan_wagons",
+        "fact_wagons",
+        "wagon_type",
+        "reason_request",
+        "reason_schedule",
+        "reason_process",
+    }
+    if fields.keys() - editable:
+        raise ValueError("Столбец доступен только для чтения")
+    values = dict(row)
+    for key, raw in fields.items():
+        value = str(raw).strip()
+        if key in ("plan_wagons", "fact_wagons"):
+            if not re.fullmatch(r"[0-9]{1,9}", value):
+                raise ValueError("Введите целое неотрицательное количество вагонов")
+            value = int(value)
+        elif key in ("start_at", "end_at"):
+            if value:
+                stamp = datetime.fromisoformat(value)
+                if stamp.tzinfo or len(value) < 16:
+                    raise ValueError("Ожидается местное время с датой")
+                value = stamp.isoformat(timespec="minutes")
+        elif key == "work_date":
+            value = date.fromisoformat(value).isoformat()
+        else:
+            options = refs.get("wagon_types" if key == "wagon_type" else "reasons", [])
+            if value and value not in options:
+                raise ValueError("Значение отсутствует в справочнике")
+        values[key] = value
+    if not admin:
+        permitted = {date.today(), date.today() - timedelta(days=1)}
+        if any(
+            date.fromisoformat(r["work_date"]) not in permitted for r in (row, values)
+        ):
+            raise HTTPException(
+                403, "Редактирование разрешено только за сегодня и вчера"
+            )
+    if values.get("end_at"):
+        if not values.get("start_at"):
+            raise ValueError("Укажите начало обработки")
+        duration = _parse_dt_any(values["end_at"]) - _parse_dt_any(values["start_at"])
+        if not timedelta() <= duration <= timedelta(days=1):
+            raise ValueError("Проверьте начало и конец обработки (до 24 ч)")
+    computed = calculate_entry_metrics(values)
+    if not row.get("end_at") and computed.get("end_at"):
+        for metric, failed, reason in (
+            ("on_schedule", "Нет", "reason_schedule"),
+            ("time_status", "Не выполнено", "reason_process"),
+            ("wagon_status", "Не выполнено", "reason_request"),
+        ):
+            if computed[metric] == failed and not computed.get(reason):
+                raise ValueError(f"Для закрытия укажите поле «{FIELD_LABELS[reason]}»")
+    return computed
+
+
+@router.patch("/grid")
+async def edit_grid(
+    payload: GridBatch, request: Request, user=Depends(require_editor_user)
+):
+    check_station_access(user, payload.station, "edit")
+    if len({r.id for r in payload.rows}) != len(payload.rows):
+        raise HTTPException(422, "Повтор одной записи в диапазоне")
+    refs = await get_references(user)
+    ip, ua = get_client_meta(request)
+
+    def save():
+        changed = []
+        # Consistent lock order for overlapping spreadsheet pastes.
+        with engine.begin() as conn:
+            for index, patch in sorted(
+                enumerate(payload.rows, 1), key=lambda pair: pair[1].id
+            ):
+                existing = conn.scalar(
+                    select(journal.c.data).where(journal.c._id == patch.id)
+                )
+                if (
+                    existing is None
+                    or existing.get("station", "Восточная") != payload.station
+                ):
+                    raise HTTPException(404, f"Строка {index} недоступна")
+                try:
+                    values = validate_grid_change(
+                        existing, patch.fields, refs, user["role"] == "admin"
+                    )
+                except (ValueError, TypeError, OverflowError, KeyError) as err:
+                    raise HTTPException(422, f"Строка {index}: {err}") from err
+                values["updated_by"] = user["username"]
+                if not change_entry(
+                    {**existing, "_id": patch.id},
+                    patch.revision,
+                    values,
+                    user["username"],
+                    "Правка таблицы",
+                    connection=conn,
+                ):
+                    raise HTTPException(
+                        409, f"Строка {index} уже изменена. Диапазон не сохранён."
+                    )
+                changed.append({**values, "_id": patch.id})
+            now = datetime.now()
+            conn.execute(
+                audit.insert(),
+                dict(
+                    _id=uuid4().hex,
+                    data=dict(
+                        action="Правка таблицы",
+                        username=user["username"],
+                        role=user["role"],
+                        timestamp=now.strftime("%Y-%m-%d %H:%M:%S"),
+                        created_at=now.isoformat(),
+                        station=payload.station,
+                        ip=ip,
+                        user_agent=ua,
+                        target=f"Строк: {len(changed)}",
+                        details=", ".join(
+                            FIELD_LABELS[k]
+                            for k in sorted(
+                                {key for r in payload.rows for key in r.fields}
+                            )
+                        ),
+                        ids=[r.id for r in payload.rows],
+                    ),
+                ),
+            )
+        return changed
+
+    items = await asyncio.to_thread(save)
+    live.notify({payload.station})
+    return {"items": items}
 
 
 class CloseTaskPayload(BaseModel):

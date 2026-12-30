@@ -126,6 +126,44 @@ with TestClient(app) as c:
         assert not any(cell.data_type == "f" for record in cells for cell in record)
     csv = c.get(base + "/export", params={**filters, "fmt": "csv"})
     assert csv.text.count("'=1+1") == 151
+    # Multi-row edits must roll back entirely if even the last row conflicts.
+    from datetime import date
+
+    targets = sorted(
+        [
+            c.post(url, json={**row, "work_date": date.today().isoformat()}).json()[
+                "_id"
+            ]
+            for _ in range(2)
+        ]
+    )
+    grid = base + "/grid"
+    changes = [
+        dict(id=uid, revision="0", fields={"plan_wagons": 17, "fact_wagons": 15})
+        for uid in targets
+    ]
+    batch = {"station": "Восточная", "rows": changes}
+    changes[1]["revision"] = "stale"
+    assert c.patch(grid, json=batch).status_code == 409
+    changes[1]["revision"] = "0"
+    changes[1]["fields"]["fact_wagons"] = -3
+    assert c.patch(grid, json=batch).status_code == 422
+    for uid in targets:
+        history = c.get(url + "/" + uid + "/history").json()
+        assert len(history["versions"]) == 1 and history["current"]["plan_wagons"] == 0
+    changes[1]["fields"] = {
+        "start_at": "2026-01-01T10:00",
+        "end_at": "2026-01-01T14:00",
+    }
+    assert c.patch(grid, json=batch).status_code == 422
+    changes[1]["fields"] = {"plan_wagons": 17, "fact_wagons": 15}
+    result = c.patch(grid, json=batch).raise_for_status().json()["items"]
+    assert all(r["plan_wagons"] == 17 and r["fact_wagons"] == 15 for r in result)
+    assert c.patch(grid, json=batch).status_code == 409
+    for r in result:
+        assert len(c.get(url + "/" + r["_id"] + "/history").json()["versions"]) == 2
+    changes[0]["fields"] = {"updated_by": "invalid"}
+    assert c.patch(grid, json=batch).status_code == 422
     from backend.app.auth import require_current_user
 
     app.dependency_overrides[require_current_user] = lambda: {
@@ -142,5 +180,6 @@ with TestClient(app) as c:
     assert c.get(base + "/export", params=filters).status_code == 403
     assert c.get(base + "/summary", params=filters).json()["total"] == 0
     assert not c.get(base + "/open-tasks", params=filters).json()["items"]
+    assert c.patch(grid, json=batch).status_code == 403
     app.dependency_overrides.clear()
     print("OK")

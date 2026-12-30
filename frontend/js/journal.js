@@ -1,4 +1,5 @@
-import {watch, editing, markRows, compareVersions} from "./live.js";
+import {showGrid, deferGrid, clearGrid} from "./grid.js";
+import {watch, editing, compareVersions} from "./live.js";
 import { api } from "./api.js";
 import { initAdmin } from "./admin.js";
 
@@ -254,6 +255,7 @@ function refreshLive() {
 }
 
 async function loadPage(more = false, background = false) {
+  if (deferGrid(() => loadPage(more, background))) return;
   const previous = background ? ENTRIES : [];
   activeRequest?.abort();
   const request = activeRequest = new AbortController();
@@ -264,7 +266,7 @@ async function loadPage(more = false, background = false) {
     ENTRIES = [];
     tasks = {items: [], count: 0};
     nextCursor = null;
-    document.getElementById("journalBody").replaceChildren();
+    clearGrid();
     document.getElementById("activeTasksPanel").classList.add("hidden");
     for (const id of ["stTotal","stShown","stSchedPct","stTimePct","stWagonPct","stClientAgree","accQuickMeta"])
       document.getElementById(id)?.replaceChildren("—");
@@ -295,6 +297,7 @@ async function loadPage(more = false, background = false) {
     }
     const rows = new Map((more ? ENTRIES : []).map(row => [row._id, row]));
     for (const row of result.items) rows.set(row._id, row);
+    if (deferGrid(() => loadPage(more, background))) {dataReady = true; return;}
     ENTRIES = [...rows.values()];
     nextCursor = result.next_cursor;
     summary = metrics;
@@ -484,6 +487,7 @@ function getTaskDeadlineInfo(task) {
 
 
 function drawJournal(previous = []) {
+  if (deferGrid(() => loadPage(false, true))) return;
   if (!dataReady) return;
   const isAdmin = CURRENT_USER?.role === "admin";
   const canEdit = canEditStation(CURRENT_STATION);
@@ -634,42 +638,10 @@ function drawJournal(previous = []) {
 
   // 4. Отрисовка строк таблицы (кнопки действий теперь в самом первом столбце слева)
   const tbody = document.getElementById("journalBody");
-  tbody.innerHTML = visibleRows.map((row, index) => {
-      const r = displayFields(row);
-    const isOpen = !r.end_at || r.status === "in_progress";
-    const schedCls = isOpen ? "bg-yellow" : (r.on_schedule === "Да" ? "bg-green" : "bg-red");
-    const timeCls = isOpen ? "bg-yellow" : (r.time_status === "Выполнено" ? "bg-green" : "bg-red");
-    const wagCls = (isOpen && r.wagon_status === "В работе") ? "bg-yellow" : (r.wagon_status === "Выполнено" ? "bg-green" : "bg-red");
-
-    return `
-      <tr>
-        <td class="sticky-col-left">
-          ${canEdit ? `<button class="sm" data-edit="${index}">Изм.</button>
-            <button class="danger sm" data-remove="${index}">Удал.</button>` : ""}
-          <button class="secondary sm" data-history="${index}">История</button>
-        </td>
-        <td>${r.work_date}</td>
-        <td><b>${r.workshop}</b></td>
-        <td>${r.front}</td>
-        <td>${r.schedule_time}</td>
-        <td class="${schedCls}">${r.on_schedule}</td>
-        <td>${r.reason_schedule || ""}</td>
-        <td>${r.start_at ? r.start_at.replace("T", " ").slice(0, 16) : ""}</td>
-        <td>${r.end_at ? r.end_at.replace("T", " ").slice(0, 16) : "— В работе —"}</td>
-        <td>${r.plan_duration || ""}</td>
-        <td>${r.fact_duration || ""}</td>
-        <td class="${timeCls}">${r.time_status}</td>
-        <td>${r.reason_process || ""}</td>
-        <td>${r.plan_wagons}</td>
-        <td>${r.fact_wagons}</td>
-        <td>${Number(r.wagon_pct || 0).toFixed(2)}%</td>
-        <td class="${wagCls}">${r.wagon_status}</td>
-        <td>${r.wagon_type || ""}</td>
-        <td>${r.reason_request || ""}</td>
-      </tr>
-    `;
-  }).join("");
-  markRows(visibleRows, previous);
+  showGrid(visibleRows, previous, {
+    user: CURRENT_USER.id || CURRENT_USER.username, station: CURRENT_STATION,
+    refs: REFS, canEdit, reload: () => loadPage(false,true)
+  });
   tbody.onclick = event => {
     const action = event.target.closest("button")?.dataset;
     if (action?.history !== undefined) compareVersions(visibleRows[action.history]._id, null, loadPage, false, canEdit);

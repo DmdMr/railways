@@ -1,0 +1,38 @@
+.sheetBar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px;margin-bottom:10px;color:var(--muted)}
+.sheetBar button,.sheetBar summary{font:inherit;cursor:pointer;padding:6px 10px;border-radius:5px;list-style:none}
+.sheetBar summary{border:1px solid var(--line);background:var(--raised);color:var(--text)}
+.sheetBar details{position:relative}
+#sheetAddress{color:var(--gain);font-weight:650;font-variant-numeric:tabular-nums;min-width:44px;text-align:center}
+#sheetValue{flex:1;min-width:100px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-left:1px solid var(--line);padding-left:12px}
+#sheetStatus{color:var(--gain)}
+#sheetStatus.sheetError{color:var(--loss)}
+#sheetMenu{position:absolute;right:0;top:36px;z-index:40;min-width:260px;padding:10px;border:1px solid var(--line);background:var(--surface);border-radius:8px;box-shadow:0 10px 25px #0003;max-height:45vh;overflow:auto}
+#sheetMenu label{display:grid;grid-template-columns:auto 1fr auto auto;align-items:center;gap:6px;color:var(--text);font-size:12px;margin:0;padding:3px;text-transform:none}
+#sheetMenu label:hover{background:var(--raised)}
+#sheetMenu button{padding:3px 8px}
+#sheetMenu input{width:auto;accent-color:var(--gain)}
+#sheetUndo:disabled{opacity:.48;cursor:default}
+#journalMainTable{border-collapse:separate;border-spacing:0;table-layout:fixed;user-select:none}
+#journalMainTable :is(td,th){box-sizing:border-box;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#journalMainTable tbody tr[data-index] td{height:48px;padding:2px 7px}
+#journalMainTable .editingNote{font-size:10px;line-height:12px;overflow:hidden;text-overflow:ellipsis}
+#journalMainTable .sheetSpacer td{border:0;padding:0}
+#journalMainTable th{height:39px;background:var(--raised);font-size:12px}
+#journalMainTable th.sheetWritable{color:var(--text);box-shadow:inset 0 -2px var(--gain)}
+#journalMainTable td[data-c]{cursor:cell;font-variant-numeric:tabular-nums}
+#journalMainTable td.sheetSelected{box-shadow:inset 0 0 0 100px rgba(80,150,250,.16)}
+#journalMainTable td.sheetActive{outline:2px solid var(--focus);outline-offset:-2px}
+#journalMainTable td[data-c] :is(input,select){width:100%;min-width:0;padding:4px;font:inherit;height:32px;color:var(--text);background:var(--bg);user-select:text}
+#journalMainTable .sheetResize{cursor:col-resize;position:absolute;inset:0 0 0 auto;width:8px;touch-action:none}
+#journalMainTable .sheetResize:hover{background:var(--focus)}
+#journalMainTable .sticky-col-left{position:sticky;left:0}
+#journalMainTable .sticky-col-left button{padding:4px 7px;font-size:11.5px}
+#bottomScrollWrap:focus-visible{outline:1px solid var(--focus)}
+@media(min-width:920px){
+  #journalMainTable.sheetFreeze tbody tr[data-index] td:nth-child(2){position:sticky;left:238px;background:var(--surface);z-index:9}
+  #journalMainTable.sheetFreeze thead th:nth-child(2){left:238px;z-index:18}
+}
+@media(max-width:680px){
+  #journalMainTable tbody .sticky-col-left{position:static}
+  #journalMainTable thead .sticky-col-left{left:auto}
+}

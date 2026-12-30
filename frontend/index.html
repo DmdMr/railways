@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>" />
   <link rel="stylesheet" href="/css/live.css" />
+  <link rel="stylesheet" href="/css/grid.css" />
 </head>
 <body>
 
@@ -162,13 +163,20 @@
     </div>
 
     <div class="card" style="padding: 12px;">
+      <div class="sheetBar">
+        <span id="sheetAddress">—</span>
+        <span id="sheetValue">Выберите ячейку</span>
+        <span id="sheetStatus" role="status"></span>
+        <button type="button" class="secondary" id="sheetUndo" disabled title="Ctrl / Cmd + Z">↶ Отменить</button>
+        <details><summary>Столбцы</summary><div id="sheetMenu"></div></details>
+      </div>
       <!-- ВЕРХНИЙ ГОРИЗОНТАЛЬНЫЙ СКРОЛЛБАР -->
       <div id="topScrollWrap" class="top-scroll-wrap">
         <div id="topScrollInner" class="top-scroll-inner"></div>
       </div>
 
       <!-- ТАБЛИЦА С ЛИПКОЙ ШАПКОЙ И КНОПКАМИ СЛЕВА -->
-      <div id="bottomScrollWrap" class="table-sticky-wrap">
+      <div id="bottomScrollWrap" tabindex="0" role="region" aria-label="Журнал. Стрелки для выбора, Enter для правки" class="table-sticky-wrap">
         <table id="journalMainTable">
           <thead>
             <tr>

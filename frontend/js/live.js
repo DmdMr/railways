@@ -19,7 +19,8 @@ function paintEditors() {
 
 export function markRows(rows, previous) {
   const old = new Map(previous.map(row => [row._id, row.revision]));
-  document.querySelectorAll("#journalBody tr").forEach((tr, index) => {
+  document.querySelectorAll("#journalBody tr[data-index]").forEach(tr => {
+    const index = Number(tr.dataset.index);
     const row = rows[index];
     if (!row) return;
     const tag = document.createElement("small");
