@@ -1,6 +1,7 @@
 """Keyset pagination with station access enforced on every request."""
 
 import json
+from contextlib import nullcontext
 from datetime import date
 
 from fastapi import HTTPException
@@ -36,7 +37,9 @@ def query_entries(allowed, station, since, until, filters=None):
     return stmt, site, day, start
 
 
-def read_entries(allowed, station, since, until, cursor, limit, filters=None):
+def read_entries(
+    allowed, station, since, until, cursor, limit, filters=None, connection=None
+):
     stmt, _, day, start = query_entries(allowed, station, since, until, filters)
     uid = journal.c._id
     pg = engine.dialect.name == "postgresql"
@@ -58,7 +61,9 @@ def read_entries(allowed, station, since, until, cursor, limit, filters=None):
     stmt = stmt.order_by(day.desc(), start.desc(), uid.desc())
     if limit:
         stmt = stmt.limit(limit + 1)
-    with engine.connect() as conn:
+    with (
+        nullcontext(connection) if connection is not None else engine.connect()
+    ) as conn:
         rows = conn.execute(stmt).all()
     next_cursor = None
     if limit and len(rows) > limit:

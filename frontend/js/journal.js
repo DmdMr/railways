@@ -119,9 +119,8 @@ window.selectStation = (st) => {
   CURRENT_STATION = st;
   renderStationTabs();
   populateStaticSelects();
-  window.renderTable();
   setFeedbackStation(st);
-  watch(CURRENT_STATION, refreshLive);
+  watch(CURRENT_STATION, refreshLive, loadPage);
 };
 
 
@@ -241,8 +240,7 @@ async function loadAll() {
   REFS = await api("/api/wagon/refs");
   renderStationTabs();
   populateStaticSelects();
-  watch(CURRENT_STATION, refreshLive);
-  await loadPage();
+  await watch(CURRENT_STATION, refreshLive, loadPage);
 }
 
 let retryLive;
@@ -282,11 +280,10 @@ async function loadPage(more = false, background = false) {
   page.set("limit", "150");
   if (more) page.set("cursor", nextCursor);
   try {
-    const [result, metrics, unfinished] = await Promise.all([
-      api("/api/wagon/entries?" + page, opts),
-      more ? summary : api("/api/wagon/summary?" + params, opts),
-      more ? tasks : api("/api/wagon/open-tasks?" + new URLSearchParams({station: CURRENT_STATION}), opts)
-    ]);
+    const view = more ? null : await api("/api/wagon/view?" + page, opts);
+    const result = more ? await api("/api/wagon/entries?" + page, opts) : view.page;
+    const metrics = more ? summary : view.summary;
+    const unfinished = more ? tasks : view.tasks;
     if (activeRequest !== request) return;
     // Re-read previously loaded pages so a remote edit does not collapse the table.
     while (background && result.next_cursor && result.items.length < previous.length) {

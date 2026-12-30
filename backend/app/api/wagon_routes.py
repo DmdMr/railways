@@ -546,6 +546,13 @@ def list_entries(
     return read_entries(**query, cursor=cursor, limit=limit)
 
 
+@router.get("/view")
+def journal_view(limit: int = Query(150, ge=1, le=1000), query=Depends(journal_query)):
+    if not query["station"]:
+        raise HTTPException(422, "Выберите станцию")
+    return reports.journal_view(query, limit)
+
+
 @router.get("/summary")
 def journal_summary(query=Depends(journal_query)):
     return reports.summary(query)

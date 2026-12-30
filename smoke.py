@@ -98,6 +98,9 @@ with TestClient(app) as c:
     assert c.post(post, json={"rows": [more] * 151}).json()["inserted"] == 151
     assert len(c.get(url, params={**filters, "limit": 150}).json()["items"]) == 150
     total = c.get(base + "/summary", params=filters).json()
+    view = c.get(base + "/view", params=filters).raise_for_status().json()
+    assert len(view["page"]["items"]) == 150 and view["page"]["next_cursor"]
+    assert view["summary"] == total and len(view["tasks"]["items"]) == 153
     assert total["total"] == 153
     assert (
         c.get(base + "/summary", params={**filters, "front": "=1+1"}).json()["planW"]
@@ -129,6 +132,12 @@ with TestClient(app) as c:
         "role": "editor",
         "permissions": {"stations": {"other": "view"}},
     }
+    restricted = c.get(base + "/view", params=filters).json()
+    assert (
+        restricted["summary"]["total"] == 0
+        and not restricted["page"]["items"]
+        and not restricted["tasks"]["items"]
+    )
     assert c.get(base + "/analytics").status_code == 403
     assert c.get(base + "/export", params=filters).status_code == 403
     assert c.get(base + "/summary", params=filters).json()["total"] == 0

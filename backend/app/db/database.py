@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -339,6 +340,7 @@ def rename_station(old, new):
 # Do not log SQL parameters, document payloads or database URLs.
 
 slow_ms = int(os.getenv("DB_SLOW_MS", "250"))
+last_warning = {}
 
 
 @event.listens_for(engine, "before_cursor_execute")
@@ -350,10 +352,23 @@ def begin_query(conn, cursor, statement, parameters, context, executemany):
 def finish_query(conn, cursor, statement, parameters, context, executemany):
     elapsed = 1000 * (perf_counter() - context.journal_started)
     if slow_ms > 0 and elapsed >= slow_ms:
+        operation = context.execution_options.get("journal_operation")
+        if not operation:
+            match = re.search(r"\b(?:FROM|INTO|UPDATE)\s+([a-z_]+)", statement, re.I)
+            table = (
+                match.group(1)
+                if match and match.group(1) in metadata.tables
+                else "other"
+            )
+            operation = statement.split()[0].upper() + "." + table
+        now = perf_counter()
+        if now - last_warning.get(operation, -10) < 10:
+            return
+        last_warning[operation] = now
         logging.getLogger("uvicorn.error").warning(
             "Slow query on %s (%s) %.1f ms",
             engine.dialect.name,
-            context.execution_options.get("journal_operation", "other"),
+            operation,
             elapsed,
         )
 

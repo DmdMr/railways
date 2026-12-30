@@ -1,6 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -9,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import errors, routes, wagon_routes, workers
 from .auth import bootstrap_first_admin
-from .db.database import engine, init_db
+from .db.database import engine, init_db, slow_ms
 
 
 @asynccontextmanager
@@ -24,7 +25,43 @@ async def lifespan(app):
         engine.dispose()
 
 
+class RequestTiming:
+    def __init__(self, app):
+        self.app = app
+        self.last_warning = {}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            return await self.app(scope, receive, send)
+        start = perf_counter()
+
+        async def timed(message):
+            if message["type"] == "http.response.start":
+                ms = (perf_counter() - start) * 1000
+                message.setdefault("headers", []).append(
+                    (b"server-timing", f"app;dur={ms:.1f}".encode())
+                )
+                route = getattr(scope.get("route"), "path", "unknown")
+                key = scope["method"], route
+                if (
+                    slow_ms > 0
+                    and ms >= slow_ms
+                    and start - self.last_warning.get(key, -10) >= 10
+                ):
+                    self.last_warning[key] = start
+                    logging.getLogger("uvicorn.error").warning(
+                        "Slow API %s %s %.1f ms",
+                        scope["method"],
+                        route,
+                        ms,
+                    )
+            await send(message)
+
+        return await self.app(scope, receive, timed)
+
+
 app = FastAPI(title="Журнал вагонов", lifespan=lifespan)
+app.add_middleware(RequestTiming)
 app.add_middleware(GZipMiddleware, minimum_size=1500)
 app.add_exception_handler(HTTPException, errors.http_exception_handler)
 app.add_exception_handler(RequestValidationError, errors.validation_exception_handler)

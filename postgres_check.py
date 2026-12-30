@@ -229,6 +229,16 @@ def main():
                     .raise_for_status()
                     .json()
                 )
+                view = (
+                    reader.get("/api/wagon/view", params={"station": "Восточная"})
+                    .raise_for_status()
+                    .json()
+                )
+                assert (
+                    view["summary"] == metrics
+                    and len(view["page"]["items"]) == 150
+                    and view["tasks"]["count"] == 4380
+                )
                 assert metrics == dict(
                     total=4380, planW=17520, factW=13140, timeOk=4380, schedOk=4380
                 ), metrics

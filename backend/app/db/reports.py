@@ -1,6 +1,7 @@
 """Station-scoped aggregates and spreadsheet exports. Run in a worker thread."""
 
 import csv
+from contextlib import nullcontext
 from io import TextIOWrapper
 from tempfile import SpooledTemporaryFile
 
@@ -11,7 +12,7 @@ from openpyxl.cell import WriteOnlyCell
 from sqlalchemy import Integer, case, cast, func, literal_column, union_all
 
 from .database import engine, journal
-from .pages import query_entries
+from .pages import query_entries, read_entries
 
 data = journal.c.data
 
@@ -42,9 +43,11 @@ def totals():
     )
 
 
-def summary(query):
+def summary(query, connection=None):
     stmt, _, _, _ = query_entries(**query)
-    with engine.connect() as conn:
+    with (
+        nullcontext(connection) if connection is not None else engine.connect()
+    ) as conn:
         return dict(
             conn.execute(stmt.with_only_columns(*totals(), maintain_column_froms=True))
             .mappings()
@@ -52,9 +55,11 @@ def summary(query):
         )
 
 
-def tasks(allowed, station):
+def tasks(allowed, station, connection=None):
     stmt, _, day, start = query_entries(allowed, station, None, None)
-    with engine.connect() as conn:
+    with (
+        nullcontext(connection) if connection is not None else engine.connect()
+    ) as conn:
         count = conn.scalar(
             stmt.with_only_columns(func.count(), maintain_column_froms=True)
         )
@@ -70,6 +75,19 @@ def tasks(allowed, station):
         return {
             "count": count,
             "items": [{**doc, "_id": uid} for uid, doc, _, _ in rows],
+        }
+
+
+def journal_view(query, limit):
+    with engine.connect() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execution_options(isolation_level="REPEATABLE READ")
+        else:
+            conn.exec_driver_sql("BEGIN")
+        return {
+            "page": read_entries(**query, limit=limit, cursor=None, connection=conn),
+            "summary": summary(query, conn),
+            "tasks": tasks(query["allowed"], query["station"], conn),
         }
 
 

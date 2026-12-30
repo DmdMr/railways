@@ -56,7 +56,7 @@ function disconnect() {
   paintEditors();
 }
 
-function connect() {
+function connect(initial = null) {
   disconnect();
   if (!activeStation || !window.EventSource) {
     status("Без синхронизации");
@@ -83,7 +83,9 @@ function connect() {
   heartbeat = setTimeout(lost, 35000);
   source.onerror = lost;
   source.onopen = () => {
-    if (channel === source) invalidate(true);
+    if (channel !== source) return;
+    if (typeof initial === "function" && initial()) return;
+    invalidate(true);
   };
   source.onmessage = event => {
     if (channel !== source) return;
@@ -104,11 +106,23 @@ function connect() {
   };
 }
 
-export function watch(station, refresh) {
+export function watch(station, refresh, load) {
   reloadRows = refresh;
   activeStation = station;
   editId = null;
-  connect();
+  // Start one snapshot once subscribed. Fall back when a proxy delays SSE.
+  return new Promise(resolve => {
+    let started = false;
+    function start() {
+      if (started) return false;
+      started = true;
+      if (station === activeStation) resolve(load());
+      else resolve();
+      return true;
+    }
+    connect(start);
+    setTimeout(start, station && window.EventSource ? 250 : 0);
+  });
 }
 
 export function editing(id) {
