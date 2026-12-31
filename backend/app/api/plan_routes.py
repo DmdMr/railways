@@ -147,6 +147,59 @@ def _request_out(doc: dict) -> dict:
     return data
 
 
+def perms_admin(user: dict) -> bool:
+    try:
+        return bool(get_user_permissions(user)["is_admin"])
+    except Exception:
+        return user.get("role") == USER_ROLE_ADMIN
+
+
+JOURNAL_FIELDS = (
+    "station", "work_date", "workshop", "front", "schedule_time",
+    "start_at", "end_at", "plan_wagons", "fact_wagons",
+    "wagon_type", "quality_plan", "quality_fact",
+)
+
+
+async def sync_journal_entry(existing: dict, changes: dict, request_id: str, username: str):
+    # План «перетекает» в журнал диспетчера: запись создаётся автоматически
+    # при сохранении заявки и обновляется при правке. Факт-поля, которые
+    # диспетчер уже внес в журнале, не затираются пустыми значениями плана.
+    journal_row = {f: changes.get(f) or existing.get(f, "") for f in JOURNAL_FIELDS}
+    journal_row["reason_schedule"] = (
+        changes.get("reason_schedule") or existing.get("reason_schedule", "") or ""
+    )
+    journal_row["reason_process"] = (
+        changes.get("reason_process") or existing.get("reason_process", "") or ""
+    )
+    journal_row["reason_request"] = _clean(changes.get("comment", existing.get("comment", "")))[:500]
+    journal_row["source"] = "plan_request"
+    journal_row["source_id"] = request_id
+
+    journal_id = existing.get("journal_id") or ""
+    enriched = calculate_entry_metrics(journal_row)
+    if journal_id:
+        current = await wagon_journal_collection.find_one({"_id": journal_id})
+        if current:
+            merged = dict(current)
+            merged.pop("_id", None)
+            for k, v in enriched.items():
+                keep_old = k in ("start_at", "end_at", "quality_fact",
+                                 "reason_schedule", "reason_process")
+                if not (keep_old and current.get(k) and not changes.get(k)):
+                    merged[k] = v
+            if changes.get("fact_wagons") is not None:
+                merged["fact_wagons"] = changes["fact_wagons"]
+            merged["updated_by"] = username
+            merged["updated_at"] = datetime.now(timezone.utc).isoformat()
+            await wagon_journal_collection.update_one({"_id": journal_id}, {"$set": merged})
+            return journal_id
+    enriched["created_by"] = username
+    enriched["created_at"] = datetime.now(timezone.utc).isoformat()
+    res = await wagon_journal_collection.insert_one(enriched)
+    return res.inserted_id
+
+
 @router.get("/requests")
 async def list_requests(
     station: str = Query(...),
@@ -156,9 +209,10 @@ async def list_requests(
     """Список заявок плана за смену (по умолчанию — сегодня по местному времени)."""
     check_station_access(user, station, "view")
     if work_date is None:
-        today = datetime.now(timezone(timedelta(hours=5))).date()
-        yesterday = today - timedelta(days=1)
-        dates = [today.isoformat(), yesterday.isoformat()]
+        # Смена привязана к дате: дневная — текущая дата, ночная — следующая.
+        now_local = datetime.now(timezone(timedelta(hours=5)))
+        today = now_local.date()
+        dates = [today.isoformat(), (today + timedelta(days=1)).isoformat()]
     else:
         dates = [work_date.isoformat()]
     stmt = (
@@ -212,6 +266,15 @@ async def create_request(
     }
     res = await plan_requests_collection.insert_one(doc)
     doc["_id"] = res.inserted_id
+    # План сразу виден диспетчеру: автосоздание записи журнала
+    journal_id = await sync_journal_entry({}, doc, str(res.inserted_id), user.get("username", ""))
+    if journal_id:
+        doc["journal_id"] = journal_id
+        doc["status"] = "moved"
+        await plan_requests_collection.update_one(
+            {"_id": res.inserted_id},
+            {"$set": {"journal_id": journal_id, "status": "moved"}},
+        )
     live.notify({payload.station})
     await write_audit_log(
         request,
@@ -242,8 +305,6 @@ async def update_request(
     user=Depends(require_plan_user),
 ):
     existing = await _get_request(request_id, user, "edit")
-    if existing.get("status") == "moved":
-        raise HTTPException(409, "Заявка уже перенесена в журнал")
     check_station_access(user, payload.station, "edit")
     refs = await get_refs()
     _check_tree(refs, payload)
@@ -269,6 +330,15 @@ async def update_request(
     )
     if not saved:
         raise HTTPException(409, "Заявка уже изменена. Обновите страницу.")
+    # Правка плана обновляет запись в журнале диспетчера
+    journal_id = await sync_journal_entry(existing, changes, request_id, user.get("username", ""))
+    if journal_id and journal_id != existing.get("journal_id"):
+        changes["journal_id"] = journal_id
+        changes["status"] = "moved"
+        await plan_requests_collection.update_one(
+            {"_id": request_id},
+            {"$set": {"journal_id": journal_id, "status": "moved"}},
+        )
     live.notify({existing.get("station", ""), payload.station})
     await write_audit_log(
         request,
@@ -288,8 +358,6 @@ async def delete_request(
     user=Depends(require_plan_user),
 ):
     existing = await _get_request(request_id, user, "edit")
-    if existing.get("status") == "moved":
-        raise HTTPException(409, "Заявка перенесена в журнал — удаляйте запись журнала")
     revision = request.headers.get("X-Revision") or existing.get("revision", "0")
     deleted = await asyncio.to_thread(
         change_plan_request, existing, revision, None,
@@ -297,6 +365,17 @@ async def delete_request(
     )
     if not deleted:
         raise HTTPException(409, "Заявка уже изменена. Обновите страницу.")
+    # Удаление плана убирает и автосозданную запись журнала (если её не правили)
+    journal_id = existing.get("journal_id") or ""
+    removed_journal = False
+    if journal_id:
+        cur = await wagon_journal_collection.find_one({"_id": journal_id})
+        if cur and cur.get("source") == "plan_request" and cur.get("source_id") == request_id:
+            has_fact = bool(_clean(cur.get("start_at")) or _clean(cur.get("end_at"))
+                           or int(cur.get("fact_wagons") or 0))
+            if not has_fact or perms_admin(user):
+                await wagon_journal_collection.delete_one({"_id": journal_id})
+                removed_journal = True
     live.notify({existing.get("station", "")})
     await write_audit_log(
         request,
@@ -308,7 +387,7 @@ async def delete_request(
             f"({existing.get('work_date')})"
         ),
     )
-    return {"status": "deleted"}
+    return {"status": "deleted", "journal_removed": removed_journal}
 
 
 @router.patch("/requests/{request_id}/fact")
@@ -365,6 +444,9 @@ async def patch_fact(
     )
     if not saved:
         raise HTTPException(409, "Заявка уже изменена. Обновите страницу.")
+    # Факт из плана синхронизируется с записью журнала диспетчера
+    if changes.get("journal_id"):
+        await sync_journal_entry(existing, changes, request_id, user.get("username", ""))
     live.notify({existing.get("station", "")})
     await write_audit_log(
         request,

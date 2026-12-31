@@ -7,7 +7,7 @@ import { attachPicker, setPickerValue, getPickerValue } from "./datetime_picker.
 import { initAnalytics } from "./analytics.js";
 
 import { initFeedback, loadFeedback, setFeedbackStation } from "./feedback.js";
-import { initPlan, planFillStations, planSyncControls } from "./plan.js?v=32";
+import { initPlan, planFillStations, planSyncControls } from "./plan.js?v=33";
 
 function applyTheme(theme) {
   const isLight = theme === "light";
