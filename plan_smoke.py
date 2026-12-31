@@ -94,6 +94,26 @@ with TestClient(app) as c:
     jr = journal_rows(c, id1)[0]
     assert int(jr["fact_wagons"]) == 11 and jr["start_at"].startswith("2027-01-15T09:00"), jr
 
+    # --- Inline-правка одного поля (паттерн журнала: Enter -> PATCH /field) ---
+    got = c.get(base + "/plan/requests", params=dict(station="Доменная", work_date=day)).json()["items"]
+    rev = next(i["revision"] for i in got if i["_id"] == id1)
+    fp = c.patch(base + f"/plan/requests/{id1}/field", json=dict(
+        field="quality_plan", value="универсальный",
+    ), headers={"X-Revision": rev})
+    assert fp.status_code == 200, fp.text
+    assert fp.json()["quality_plan"] == "универсальный"
+    bad = c.patch(base + f"/plan/requests/{id1}/field", json=dict(field="station", value="X"))
+    assert bad.status_code == 422, bad.text  # чужие поля через inline недоступны
+
+    # --- Пакетное создание заявок (строка «+ Добавить заявку» без модалки) ---
+    batch = c.post(base + "/plan/requests/batch", json=[dict(
+        station="Доменная", work_date=day, workshop=ws, front=fr,
+        schedule_time=t1, plan_wagons=3, wagon_type="", quality_plan="", comment="пакет",
+    )])
+    assert batch.status_code == 200, batch.text
+    bid = batch.json()["items"][0]["_id"]
+    assert journal_rows(c, bid), "batch-заявка не перетекла в журнал"
+
     # --- Удаление незакрытой заявки убирает и автосозданную запись журнала ---
     got = c.get(base + "/plan/requests", params=dict(station="Доменная", work_date=day)).json()["items"]
     rev2 = next(i["revision"] for i in got if i["_id"] == id2)
