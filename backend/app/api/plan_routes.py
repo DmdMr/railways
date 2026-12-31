@@ -71,6 +71,29 @@ class FactPayload(BaseModel):
     fact_comment: str = ""
 
 
+class InlinePatchPayload(BaseModel):
+    """Точечная правка одного поля заявки (inline-редактирование в таблице)."""
+
+    field: str
+    value: Optional[object] = None
+
+    @field_validator("field")
+    @classmethod
+    def known_field(cls, value):
+        if value not in PLAN_EDITABLE_FIELDS and value not in FACT_EDITABLE_FIELDS:
+            raise HTTPException(422, "Поле недоступно для правки")
+        return value
+
+
+PLAN_EDITABLE_FIELDS = {
+    "plan_wagons", "wagon_type", "quality_plan", "comment",
+}
+FACT_EDITABLE_FIELDS = {
+    "start_at", "end_at", "fact_wagons", "wagon_type_fact", "quality_fact",
+    "fact_comment",
+}
+
+
 def _validate_local_dt(value: str, label: str) -> str:
     value = _clean(value)
     if not value:
@@ -287,6 +310,176 @@ async def create_request(
         ),
     )
     return _request_out(dict(doc))
+
+
+@router.post("/requests/batch")
+async def create_requests_batch(
+    items: list[PlanRequestPayload],
+    request: Request,
+    user=Depends(require_plan_user),
+):
+    """Пакетное создание заявок (inline-строки «добавить заявку» без модалки)."""
+    if not items or len(items) > 50:
+        raise HTTPException(422, "От 1 до 50 заявок за раз")
+    refs = await get_refs()
+    created = []
+    for payload in items:
+        check_station_access(user, payload.station, "edit")
+        _check_tree(refs, payload)
+        wagon_type = _clean(payload.wagon_type)
+        doc = {
+            "station": payload.station,
+            "work_date": payload.work_date,
+            "workshop": payload.workshop.strip(),
+            "front": payload.front.strip(),
+            "schedule_time": _normalize_window(payload.schedule_time),
+            "plan_wagons": payload.plan_wagons,
+            "wagon_type": wagon_type,
+            "quality_plan": _clean(payload.quality_plan),
+            "comment": _clean(payload.comment)[:500],
+            "status": "planned",
+            "journal_id": "",
+            "created_by": user.get("username", ""),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "updated_by": "",
+            "updated_at": "",
+            "fact_by": "",
+            "history": [],
+            "revision": "0",
+        }
+        res = await plan_requests_collection.insert_one(dict(doc))
+        doc["_id"] = res.inserted_id
+        journal_id = await sync_journal_entry(
+            {}, doc, str(res.inserted_id), user.get("username", "")
+        )
+        if journal_id:
+            doc["journal_id"] = journal_id
+            doc["status"] = "moved"
+            await plan_requests_collection.update_one(
+                {"_id": res.inserted_id},
+                {"$set": {"journal_id": journal_id, "status": "moved"}},
+            )
+        created.append(_request_out(dict(doc)))
+    live.notify({p.station for p in items})
+    await write_audit_log(
+        request,
+        user,
+        "План: пакетное создание заявок",
+        station=items[0].station,
+        target=f"{len(created)} заявок ({items[0].work_date})",
+    )
+    return {"items": created}
+
+
+@router.patch("/requests/{request_id}/field")
+async def patch_request_field(
+    request_id: str,
+    payload: InlinePatchPayload,
+    request: Request,
+    user=Depends(require_current_user),
+):
+    """Inline-правка одного поля заявки прямо в таблице (как в журнале)."""
+    existing = await _get_request(request_id, user, "edit")
+    field = payload.field
+    value = payload.value
+    changes = dict(existing)
+
+    if field in PLAN_EDITABLE_FIELDS:
+        perms = get_user_permissions(user)
+        role = user.get("role", "")
+        if not perms["is_admin"] and role not in (USER_ROLE_ADMIN, "editor", "planner"):
+            raise HTTPException(403, "Нет прав на правку плана")
+        refs = await get_refs()
+        if field == "plan_wagons":
+            try:
+                num = int(str(value).strip() or 0)
+            except ValueError:
+                raise HTTPException(422, "План вагонов — целое число")
+            if not 0 <= num <= 9999:
+                raise HTTPException(422, "План вагонов: 0–9999")
+            changes[field] = num
+        elif field == "wagon_type":
+            text = _clean(value)
+            if text and text not in refs.get("wagon_types", []):
+                raise HTTPException(422, "Род ПС отсутствует в справочнике")
+            changes[field] = text
+        elif field == "quality_plan":
+            text = _clean(value)
+            options = refs.get("quality_options", [])
+            if text and options and text not in options:
+                raise HTTPException(422, "Качество отсутствует в справочнике")
+            changes[field] = text
+        else:
+            changes[field] = _clean(value)[:500]
+    else:
+        perms = get_user_permissions(user)
+        role = user.get("role", "")
+        if not perms["is_admin"] and role not in (USER_ROLE_ADMIN, "editor", "factor"):
+            raise HTTPException(403, "Нет прав на внесение факта")
+        refs = await get_refs()
+        if field in ("start_at", "end_at"):
+            changes[field] = _validate_local_dt(value or "", "Время обработки")
+        elif field == "fact_wagons":
+            if value is None or _clean(value) == "":
+                changes[field] = None
+            else:
+                try:
+                    num = int(str(value).strip())
+                except ValueError:
+                    raise HTTPException(422, "Факт вагонов — целое число")
+                if not 0 <= num <= 9999:
+                    raise HTTPException(422, "Факт вагонов: 0–9999")
+                changes[field] = num
+        elif field == "wagon_type_fact":
+            text = _clean(value)
+            if text and text not in refs.get("wagon_types", []):
+                raise HTTPException(422, "Род ПС отсутствует в справочнике")
+            changes[field] = text
+        elif field == "quality_fact":
+            text = _clean(value)
+            options = refs.get("quality_options", [])
+            if text and options and text not in options:
+                raise HTTPException(422, "Качество отсутствует в справочнике")
+            changes[field] = text
+        else:
+            changes[field] = _clean(value)[:500]
+        # Пересчёт статуса заявки по фактическим данным
+        start_at = _clean(changes.get("start_at"))
+        end_at = _clean(changes.get("end_at"))
+        if end_at:
+            if not start_at:
+                raise HTTPException(422, "Для закрытия укажите начало обработки")
+            duration = datetime.fromisoformat(end_at) - datetime.fromisoformat(start_at)
+            if not timedelta() <= duration <= timedelta(days=1):
+                raise HTTPException(422, "Проверьте начало и конец обработки (до 24 ч)")
+            changes["status"] = "done"
+        elif start_at:
+            changes["status"] = "in_progress"
+        elif changes.get("status") != "moved":
+            changes["status"] = "planned"
+        changes["fact_by"] = user.get("username", "")
+
+    changes["updated_by"] = user.get("username", "")
+    changes["updated_at"] = datetime.now(timezone.utc).isoformat()
+    revision = request.headers.get("X-Revision") or existing.get("revision", "0")
+    saved = await asyncio.to_thread(
+        change_plan_request, existing, revision, changes,
+        user.get("username", ""), f"План: правка поля {field}",
+    )
+    if not saved:
+        raise HTTPException(409, "Заявка уже изменена. Обновите страницу.")
+    if changes.get("journal_id"):
+        await sync_journal_entry(existing, changes, request_id, user.get("username", ""))
+    live.notify({existing.get("station", "")})
+    await write_audit_log(
+        request,
+        user,
+        "План: правка поля",
+        station=existing.get("station", ""),
+        target=f"{existing.get('workshop')} • {existing.get('front')} ({existing.get('work_date')})",
+        details=f"{field}: {value!r}",
+    )
+    return _request_out({**changes, "_id": request_id})
 
 
 async def _get_request(request_id: str, user, required: str) -> dict:

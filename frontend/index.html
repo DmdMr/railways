@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://w3.org' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚆</text></svg>" />
   <link rel="stylesheet" href="/css/live.css" />
-  <link rel="stylesheet" href="/css/grid.css?v=31" />
+  <link rel="stylesheet" href="/css/grid.css?v=34" />
 </head>
 <body>
 
@@ -211,7 +211,7 @@
     </div>
   </div>
 
-  <!-- ВКЛАДКА: ФОРМА ПЛАНА ЦЕХОВ (СОБРАНИЕ) -->
+  <!-- ВКЛАДКА: ПЛАН ЦЕХОВ (дерево как в Excel, inline-редактирование как в журнале) -->
   <div id="viewPlan" class="hidden">
     <div class="card" style="padding:12px; margin-bottom:12px;">
       <div class="toolbar" style="margin-bottom:0;">
@@ -231,8 +231,11 @@
             <option value="fact">Факт (вторая группа)</option>
           </select>
         </div>
+        <div class="toolbar-actions" style="align-self:flex-end; display:flex; gap:6px;">
+          <button type="button" class="secondary sm" onclick="window.planSetShift('day')" title="Сегодняшняя дата">☀ День</button>
+          <button type="button" class="secondary sm" onclick="window.planSetShift('night')" title="Дата следующих суток">☾ Ночь</button>
+        </div>
         <div class="toolbar-actions" style="align-self:flex-end;">
-          <button type="button" class="btn-primary" onclick="window.planAddRow()">+ Добавить заявку</button>
           <button type="button" class="secondary" onclick="window.planLoad()">↻ Обновить</button>
         </div>
       </div>
@@ -242,7 +245,8 @@
     <div class="card" style="padding:12px;">
       <div id="plGroups" class="plan-groups"></div>
       <div id="plEmptyHint" class="muted hidden" style="padding:16px; text-align:center;">
-        Нет заявок за выбранную дату. Нажмите «+ Добавить строку плана».
+        Нет заявок за выбранную смену. Разверните цех → фронт → окно и нажмите
+        «+ Добавить заявку» прямо в таблице — без модальных окон.
       </div>
     </div>
   </div>
@@ -483,69 +487,7 @@
   </div>
 </div>
 
-<!-- МОДАЛЬНОЕ ОКНО: НОВАЯ ЗАЯВКА ПЛАНА (СОБРАНИЕ ЦЕХОВ) -->
-<div id="planFormBackdrop" class="modal-backdrop">
-  <div class="modal" style="width: 620px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-      <h2 id="planModalTitle">Новая заявка плана</h2>
-      <button type="button" class="secondary sm" onclick="window.planCloseForm()">✕</button>
-    </div>
-    <input type="hidden" id="plEditId" />
-
-    <div class="form-section">
-      <div class="form-section-title">Место и график (каскад справочников)</div>
-      <div class="grid-2">
-        <div class="form-group">
-          <label>Дата смены <span class="req-star">*</span></label>
-          <input type="date" id="plfDate" />
-        </div>
-        <div class="form-group">
-          <label>Цех <span class="req-star">*</span></label>
-          <select id="plfWorkshop" onchange="window.planOnWorkshopChange()"></select>
-        </div>
-        <div class="form-group">
-          <label>Фронт работ <span class="req-star">*</span></label>
-          <select id="plfFront" onchange="window.planOnFrontChange()"></select>
-        </div>
-        <div class="form-group">
-          <label>Плановое время (окно) <span class="req-star">*</span></label>
-          <select id="plfTime"></select>
-        </div>
-      </div>
-    </div>
-
-    <div class="form-section">
-      <div class="form-section-title">План по вагонам</div>
-      <div class="grid-3">
-        <div class="form-group" style="margin-bottom:0;">
-          <label>План вагонов <span class="req-star">*</span></label>
-          <input type="number" id="plfPlanW" min="0" placeholder="Сколько нужно" />
-        </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label>Род ПС (план)</label>
-          <select id="plfWagonType"></select>
-        </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label>Качество состава (план)</label>
-          <select id="plfQuality"></select>
-        </div>
-      </div>
-      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-        <label>Комментарий</label>
-        <input type="text" id="plfComment" maxlength="500" placeholder="Например: срочная подача под выгрузку" />
-      </div>
-    </div>
-
-    <p id="plFormErr" class="status err" style="margin:8px 0 0;"></p>
-    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:12px;">
-      <button type="button" class="secondary" onclick="window.planCloseForm()">Отмена</button>
-      <button type="button" class="success" onclick="window.planSaveRequest()">Сохранить заявку</button>
-    </div>
-  </div>
-</div>
-
-
 <dialog id="versions" aria-label="История изменений"></dialog>
-<script type="module" src="/js/journal.js?v=33"></script>
+<script type="module" src="/js/journal.js?v=34"></script>
 </body>
 </html>
