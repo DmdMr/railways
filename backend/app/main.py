@@ -9,6 +9,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .api import errors, routes, wagon_routes, workers
+from .api.routes import CsrfGuard
 from .auth import bootstrap_first_admin
 from .db.database import engine, init_db, slow_ms
 
@@ -69,7 +70,20 @@ class FrontendFiles(StaticFiles):
 
 
 app = FastAPI(title="Журнал вагонов", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
 app.add_middleware(RequestTiming)
+app.add_middleware(CsrfGuard)
 app.add_middleware(GZipMiddleware, minimum_size=1500)
 app.add_exception_handler(HTTPException, errors.http_exception_handler)
 app.add_exception_handler(RequestValidationError, errors.validation_exception_handler)

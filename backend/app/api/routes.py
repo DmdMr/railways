@@ -1,20 +1,24 @@
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from backend.app.api.errors import api_error
+from backend.app.api.errors import api_error, error_payload
 from backend.app.auth import (
     USER_ROLE_ADMIN,
     USER_ROLE_EDITOR,
+    check_login_rate_limit,
     clear_session_cookie,
     create_session,
     get_auth_context,
     get_current_user,
     hash_password,
+    note_failed_login,
     require_admin_user,
+    reset_login_attempts,
     set_session_cookie,
     verify_password,
 )
@@ -23,19 +27,74 @@ from backend.app.db.database import (
     sessions_collection,
     users_collection,
 )
+from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/api")
 YEKATERINBURG_TZ = timezone(timedelta(hours=5))
+
+TRUST_PROXY = os.getenv("TRUST_PROXY", "false").lower() == "true"
+ALLOWED_ORIGINS = {
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+}
 
 
 def now_yekaterinburg():
     return datetime.now(YEKATERINBURG_TZ)
 
 
+def client_ip(request: Request) -> str:
+    """Реальный IP клиента. X-Forwarded-For принимается только за доверенным прокси."""
+    if TRUST_PROXY:
+        forwarded_for = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if forwarded_for:
+            return forwarded_for
+    return request.client.host if request.client else "unknown"
+
+
+class CsrfGuard:
+    """ASGI-middleware: проверяет Origin для API-мутаций (защита от CSRF).
+
+    Браузер всегда отправляет Origin на POST/PUT/PATCH/DELETE; запросы без
+    Origin (curl, мобильные клиенты, тесты) пропускаются.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and scope.get("method") in ("POST", "PUT", "PATCH", "DELETE")
+            and scope.get("path", "").startswith("/api/")
+        ):
+            headers = {
+                k.decode("latin-1").lower(): v.decode("latin-1")
+                for k, v in scope.get("headers", [])
+            }
+            host = headers.get("host", "")
+            origin = (headers.get("origin") or headers.get("referer") or "").strip()
+            if origin:
+                if ALLOWED_ORIGINS:
+                    allowed = origin.rstrip("/") in ALLOWED_ORIGINS
+                else:
+                    allowed = origin.startswith(f"http://{host}") or origin.startswith(
+                        f"https://{host}"
+                    )
+                if not allowed:
+                    response = JSONResponse(
+                        status_code=403,
+                        content=error_payload(
+                            "ACCESS_DENIED", "Origin не совпадает с сайтом"
+                        ),
+                    )
+                    return await response(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 def get_request_actor(request: Request):
-    forwarded_for = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    client_host = request.client.host if request.client else None
-    ip_address = forwarded_for or client_host or "unknown"
+    ip_address = client_ip(request) or "unknown"
 
     return {
         "ip": ip_address,
@@ -179,14 +238,18 @@ async def login(request: Request, payload: AuthCredentials, response: Response):
     username = (payload.username or "").strip()
     password = payload.password or ""
     username_lower = username.lower()
+    ip = client_ip(request)
 
+    check_login_rate_limit(ip)
     user = await users_collection.find_one({"username_lower": username_lower})
     if not user or not await asyncio.to_thread(
         verify_password, password, user.get("password_hash", "")
     ):
+        note_failed_login(ip)
         raise api_error(401, "INVALID_CREDENTIALS", "Invalid username or password")
     if not user.get("is_active", True):
         raise api_error(403, "ACCESS_DENIED")
+    reset_login_attempts(ip)
 
     role = user.get("role", USER_ROLE_EDITOR)
     if role not in {USER_ROLE_EDITOR, USER_ROLE_ADMIN}:
