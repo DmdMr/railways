@@ -96,18 +96,71 @@ Index(
 )
 
 
+def _migrations_root():
+    from pathlib import Path
+
+    return Path(__file__).resolve().parents[3] / "migrations"
+
+
+def _expected_revisions():
+    """Ordered revision ids from migrations/versions (base -> head)."""
+    from alembic.script import ScriptDirectory
+
+    directory = ScriptDirectory(str(_migrations_root()))
+    return [rev.revision for rev in directory.walk_revisions()][::-1]
+
+
+def _apply_missing_migrations(current):
+    """Bring the PostgreSQL schema up to alembic head automatically.
+
+    Safe on legacy databases stamped at an older head (e.g. '002_workers'):
+    alembic executes only revisions newer than the stamped one, and every
+    script guards its DDL with IF NOT EXISTS / idempotent statements.
+    Unknown future revisions are skipped so a new app build never crashes
+    against a database that was migrated by a different branch.
+    """
+    from alembic import command
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    root = str(_migrations_root())
+    config = Config()
+    config.set_main_option("script_location", root)
+    directory = ScriptDirectory.from_config(config)
+    known = {rev.revision for rev in directory.walk_revisions()}
+    if current is not None and current not in known:
+        return  # DB was migrated by a newer/other build; leave it alone
+    target = "head"
+    if current is not None:
+        ordered = [rev.revision for rev in directory.walk_revisions()][::-1]
+        rest = ordered[ordered.index(current) + 1 :]
+        if not rest:
+            return
+        target = rest[-1]
+    connection = engine.connect()
+    try:
+        command.upgrade(config, target)
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def init_db():
     if engine.dialect.name == "postgresql":
-        from alembic.runtime.migration import MigrationContext
+        from alembic.migration import MigrationContext
 
         with engine.connect() as conn:
-            if MigrationContext.configure(conn).get_current_revision() != "002_workers":
-                raise RuntimeError("Run python -m alembic upgrade head first")
+            current = MigrationContext.configure(conn).get_current_revision()
+        _apply_missing_migrations(current)
         return
     metadata.create_all(engine)
-    for t in metadata.tables.values():
-        for index in t.indexes:
-            with engine.begin() as conn:
+    # New tables added after the last alembic revision (e.g. a local dev DB
+    # stamped at an older head) must exist even on SQLite; create_all is safe
+    # for Postgres too, but there we rely on migrations only.
+    with engine.begin() as conn:
+        for t in metadata.tables.values():
+            t.create(bind=conn, checkfirst=True)
+            for index in t.indexes:
                 conn.execute(CreateIndex(index, if_not_exists=True))
 
 
