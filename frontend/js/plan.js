@@ -1,18 +1,20 @@
-// Форма плана цехов на собрании: заявка (план) + факт второй группой.
+// Форма плана цехов на собрании: дерево Станция → Цех → Фронт → Время → Заявки.
+// Дублирует структуру журнала диспетчера; план автоматически «перетекает» в журнал.
 // Модуль инициализируется из journal.js через initPlan(deps).
 
 const esc = (v) => String(v ?? "")
-  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">");
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-let deps = null;          // { getRefs, getUser, getStation, reloadJournal }
+let deps = null;          // { api, getRefs, getUser, getStation, canEditStation, reloadJournal }
 let PL_ITEMS = [];        // заявки за выбранную дату
 let PL_REVISIONS = {};    // _id -> revision (оптимистичная блокировка)
 let PL_LOADED_DATE = "";
+let PL_EXPANDED = new Set(); // развернутые узлы дерева (в рамках сессии)
 
 const STATUS_LABELS = {
   planned: "Запланирована",
   in_progress: "В работе",
-  done: "Завершена",
+  done: "Выполнена",
   moved: "В журнале",
 };
 
@@ -31,6 +33,49 @@ function planIsFactor() {
   return role === "factor" || role === "editor" || role === "admin";
 }
 
+// ---------- Смены: дневная 08:00–20:00 (дата смены = сегодня),
+//                ночная 20:00–08:00 (дата смены = следующий день) ----------
+
+function localToday() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function addDays(iso, n) {
+  const d = new Date(iso + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+window.planSetShift = (shift) => {
+  const mode = el("plMode");
+  if (mode) mode.value = shift;
+  const base = el("plDate")?.value || localToday();
+  el("plDate").value = shift === "night" ? addDays(base, 1) : base;
+  planLoad();
+};
+
+// Переключение режима: смена меняет дату смены, «Факт» — только режим отображения
+window.planModeChange = () => {
+  const mode = el("plMode").value;
+  const dateEl = el("plDate");
+  if (mode === "day" || mode === "night") {
+    const prev = dateEl.value || localToday();
+    // Сдвиг даты только если предыдущий режим был другой смены (не факт)
+    if (PL_LAST_SHIFT && PL_LAST_SHIFT !== mode) {
+      dateEl.value = mode === "night" ? addDays(prev, 1) : addDays(prev, -1);
+    } else if (!PL_LAST_SHIFT) {
+      dateEl.value = mode === "night" ? addDays(localToday(), 1) : localToday();
+    }
+    PL_LAST_SHIFT = mode;
+    planLoad();
+  } else {
+    PL_LAST_SHIFT = PL_LAST_SHIFT || "day";
+    planRender();
+  }
+};
+let PL_LAST_SHIFT = "";
+
 // ---------- Загрузка ----------
 
 async function planLoad(silent = false) {
@@ -39,7 +84,7 @@ async function planLoad(silent = false) {
   if (!station || !workDate) return;
   try {
     const data = await deps.api(`/api/wagon/plan/requests?station=${encodeURIComponent(station)}&work_date=${workDate}`);
-    PL_ITEMS = (data.items || []).filter((it) => it.work_date === workDate);
+    PL_ITEMS = data.items || [];
     PL_REVISIONS = Object.fromEntries(PL_ITEMS.map((it) => [it._id, it.revision ?? "0"]));
     PL_LOADED_DATE = workDate;
     planRender();
@@ -50,7 +95,7 @@ async function planLoad(silent = false) {
 
 window.planLoad = () => planLoad();
 
-// ---------- Рендер списков ----------
+// ---------- Рендер дерева: цех -> фронт -> время -> заявки ----------
 
 function planRender() {
   const wrap = el("plGroups");
@@ -58,39 +103,143 @@ function planRender() {
   if (!wrap) return;
   const mode = el("plMode").value;
   const editable = planCanEdit();
+  const refs = deps.getRefs();
+  const station = el("plStation").value;
+  const tree = refs.stations?.[station] || {};
 
-  // Группировка: цех -> заявки
-  const byWs = new Map();
+  // Индексы заявок: "цех|фронт|время" -> список
+  const byKey = new Map();
   for (const it of PL_ITEMS) {
-    if (!byWs.has(it.workshop)) byWs.set(it.workshop, []);
-    byWs.get(it.workshop).push(it);
+    const k = `${it.workshop}|${it.front}|${it.schedule_time}`;
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(it);
+  }
+  // Заявки вне справочника (справочник изменили) — показываем отдельной веткой
+  const known = new Set();
+  for (const ws of Object.keys(tree))
+    for (const fr of Object.keys(tree[ws] || {}))
+      for (const t of tree[ws][fr] || []) known.add(`${ws}|${fr}|${t}`);
+  const orphanKey = "__вне справочника__";
+  for (const it of PL_ITEMS) {
+    const k = `${it.workshop}|${it.front}|${it.schedule_time}`;
+    if (!known.has(k)) {
+      if (!byKey.has(orphanKey)) byKey.set(orphanKey, []);
+      byKey.get(orphanKey).push(it);
+    }
   }
 
   const totalPlan = PL_ITEMS.reduce((s, i) => s + (Number(i.plan_wagons) || 0), 0);
   const withFact = PL_ITEMS.filter((i) => i.fact_wagons !== null && i.fact_wagons !== undefined).length;
   const summary = el("plSummaryBar");
   if (summary) {
-    summary.textContent = PL_ITEMS.length
-      ? `Заявок: ${PL_ITEMS.length} • Цехов: ${byWs.size} • План вагонов: ${totalPlan} • Факт внесён: ${withFact}/${PL_ITEMS.length}`
-      : "";
+    const shiftLabel = mode === "night" ? "ночная смена 20:00–08:00" : "дневная смена 08:00–20:00";
+    summary.textContent = `Смена: ${shiftLabel}, дата ${el("plDate").value} • Заявок: ${PL_ITEMS.length} • План вагонов: ${totalPlan} • Факт внесён: ${withFact}/${PL_ITEMS.length}`;
   }
-  hint.classList.toggle("hidden", PL_ITEMS.length > 0);
+  hint.classList.toggle("hidden", PL_ITEMS.length > 0 || Object.keys(tree).length === 0);
 
-  wrap.replaceChildren(...[...byWs.entries()].map(([ws, items]) => {
-    const card = document.createElement("div");
-    card.className = "plan-ws-card";
-    const wsPlan = items.reduce((s, i) => s + (Number(i.plan_wagons) || 0), 0);
-    const head = document.createElement("div");
-    head.className = "plan-ws-head";
-    head.innerHTML = `<strong>${esc(ws)}</strong><span class="muted">заявок: ${items.length}, план вагонов: ${wsPlan}</span>`;
-    card.appendChild(head);
+  const nodes = [];
+  for (const [wsName, fronts] of Object.entries(tree)) {
+    const wsItems = PL_ITEMS.filter((i) => i.workshop === wsName);
+    nodes.push(wsNode(wsName, fronts, wsItems, byKey, mode, editable));
+  }
+  if (byKey.has(orphanKey)) {
+    const orphans = byKey.get(orphanKey);
+    const node = document.createElement("div");
+    node.className = "plan-ws-card plan-ws-orphan";
+    node.appendChild(sectionHead(`⚠ ${orphanKey}`, orphans, true));
+    const body = document.createElement("div");
+    body.className = "plan-branch";
+    for (const it of orphans) body.appendChild(mode === "fact" ? factRow(it, editable) : planRow(it, editable));
+    node.appendChild(body);
+    nodes.push(node);
+  }
+  if (!nodes.length) {
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.style.padding = "16px";
+    empty.textContent = "Для станции нет цехов в справочнике. Добавьте их во вкладке «Администрирование → Станции и графики».";
+    nodes.push(empty);
+  }
+  wrap.replaceChildren(...nodes);
+}
 
-    const list = document.createElement("div");
-    list.className = "plan-rows";
-    for (const it of items) list.appendChild(mode === "fact" ? factRow(it, editable) : planRow(it, editable));
-    card.appendChild(list);
-    return card;
-  }));
+function sectionHead(title, items, expanded) {
+  const head = document.createElement("div");
+  head.className = "plan-ws-head";
+  const wsPlan = items.reduce((s, i) => s + (Number(i.plan_wagons) || 0), 0);
+  head.innerHTML = `<strong>${esc(title)}</strong><span class="muted">заявок: ${items.length}${items.length ? ", план вагонов: " + wsPlan : ""}</span>`;
+  return head;
+}
+
+function toggleable(headEl, key, bodyEl) {
+  const caret = document.createElement("span");
+  caret.className = "plan-caret";
+  caret.textContent = PL_EXPANDED.has(key) ? "▾" : "▸";
+  headEl.insertBefore(caret, headEl.firstChild);
+  if (!PL_EXPANDED.has(key)) bodyEl.classList.add("hidden");
+  headEl.classList.add("plan-clickable");
+  headEl.addEventListener("click", () => {
+    if (PL_EXPANDED.has(key)) { PL_EXPANDED.delete(key); } else { PL_EXPANDED.add(key); }
+    bodyEl.classList.toggle("hidden");
+    caret.textContent = PL_EXPANDED.has(key) ? "▾" : "▸";
+  });
+}
+
+function wsNode(wsName, fronts, wsItems, byKey, mode, editable) {
+  const card = document.createElement("div");
+  card.className = "plan-ws-card";
+  const head = sectionHead(wsName, wsItems, true);
+  const body = document.createElement("div");
+  body.className = "plan-branch";
+
+  for (const [frName, times] of Object.entries(fronts || {})) {
+    const frItems = wsItems.filter((i) => i.front === frName);
+    const frBlock = document.createElement("div");
+    frBlock.className = "plan-front-block";
+    const frHead = sectionHead(frName, frItems, true);
+    frHead.classList.add("plan-front-head");
+    const frBody = document.createElement("div");
+    frBody.className = "plan-branch";
+
+    for (const t of times || []) {
+      const tItems = byKey.get(`${wsName}|${frName}|${t}`) || [];
+      const slot = document.createElement("div");
+      slot.className = "plan-time-slot";
+      slot.innerHTML = `<div class="plan-time-label">${esc(t)}</div>`;
+      const list = document.createElement("div");
+      list.className = "plan-rows";
+      for (const it of tItems) list.appendChild(mode === "fact" ? factRow(it, editable) : planRow(it, editable));
+      slot.appendChild(list);
+      if (editable) {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "secondary sm plan-add-btn";
+        add.textContent = "+ Добавить заявку";
+        add.addEventListener("click", () => openModal({ workshop: wsName, front: frName, schedule_time: t }));
+        slot.appendChild(add);
+      }
+      frBody.appendChild(slot);
+    }
+
+    if (editable) {
+      const addFr = document.createElement("button");
+      addFr.type = "button";
+      addFr.className = "secondary sm plan-add-btn";
+      addFr.textContent = "+ Заявка на это время (другое окно)";
+      addFr.addEventListener("click", () => openModal({ workshop: wsName, front: frName }));
+      frBody.appendChild(addFr);
+    }
+
+    toggleable(frHead, `F:${wsName}|${frName}`, frBody);
+    frBlock.appendChild(frHead);
+    frBlock.appendChild(frBody);
+    body.appendChild(frBlock);
+  }
+
+  toggleable(head, `W:${wsName}`, body);
+  card.appendChild(head);
+  card.appendChild(body);
+  return card;
 }
 
 function badge(it) {
@@ -104,15 +253,14 @@ function planRow(it, editable) {
   const pct = it.fact_pct === null || it.fact_pct === undefined ? "" : ` <span class="muted">факт ${it.fact_pct}%</span>`;
   row.innerHTML = `
     <div class="plan-row-main">
-      <div><strong>${esc(it.front)}</strong> · ${esc(it.schedule_time)} ${badge(it)}${pct}</div>
+      <div>Заявка №${esc(it.seq || 1)} · ${esc(it.plan_wagons)} ваг. ${badge(it)}${pct}</div>
       <div class="muted" style="font-size:12px;">
-        План: ${esc(it.plan_wagons)} ваг.${it.wagon_type ? " · " + esc(it.wagon_type) : ""}${it.quality_plan ? " · качество: " + esc(it.quality_plan) : ""}${it.comment ? " · " + esc(it.comment) : ""}
+        ${it.wagon_type ? "Род ПС: " + esc(it.wagon_type) : ""}${it.quality_plan ? (it.wagon_type ? " · " : "") + "качество: " + esc(it.quality_plan) : ""}${it.comment ? (it.wagon_type || it.quality_plan ? " · " : "") + esc(it.comment) : ""}
       </div>
     </div>
     <div class="plan-row-actions">
       ${editable && it.status !== "moved" ? `
         <button type="button" class="secondary sm" onclick="window.planEditRequest('${esc(it._id)}')">✏️ Правка</button>
-        <button type="button" class="secondary sm" onclick="window.planToJournal('${esc(it._id)}')" title="Создать запись журнала «в работе»">→ В журнал</button>
         <button type="button" class="danger sm" onclick="window.planDeleteRequest('${esc(it._id)}')">🗑</button>
       ` : ""}
     </div>`;
@@ -129,7 +277,7 @@ function factRow(it, editable) {
   const endVal = localDt(it.end_at);
   row.innerHTML = `
     <div class="plan-row-main">
-      <div><strong>${esc(it.workshop)} · ${esc(it.front)}</strong> · график ${esc(it.schedule_time)} ${badge(it)}</div>
+      <div>Заявка №${esc(it.seq || 1)} · график ${esc(it.schedule_time)} ${badge(it)}</div>
       <div class="muted" style="font-size:12px;">План: ${esc(it.plan_wagons)} ваг.${it.wagon_type ? " · " + esc(it.wagon_type) : ""}${it.quality_plan ? " · кач.: " + esc(it.quality_plan) : ""}</div>
       ${canFact ? `
       <div class="grid-3" style="margin-top:8px;" id="factForm_${esc(it._id)}">
@@ -268,6 +416,7 @@ window.planDeleteRequest = async (id) => {
       headers: { "X-Revision": PL_REVISIONS[id] ?? "0" },
     });
     await planLoad(true);
+    deps.reloadJournal();
   } catch (e) {
     alert(e.message);
   }
@@ -316,11 +465,10 @@ window.planSaveFact = async (id) => {
 
 export function initPlan(d) {
   deps = d;
-  const now = new Date();
-  el("plDate").value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const role = d.getUser()?.role;
-  // Режим по умолчанию: factor сразу видит форму факта
-  if (role === "factor") el("plMode").value = "fact";
+  // По умолчанию — текущая (дневная) смена; factor сразу видит форму факта
+  el("plMode").value = role === "factor" ? "fact" : "day";
+  el("plDate").value = localToday();
   window.planOnStationChange = () => planLoad();
 }
 

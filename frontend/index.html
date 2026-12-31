@@ -224,14 +224,15 @@
           <input type="date" id="plDate" onchange="window.planLoad()" />
         </div>
         <div>
-          <label>Режим заполнения</label>
-          <select id="plMode" onchange="window.planRender()">
-            <option value="plan">План (первая группа)</option>
+          <label>Смена / режим</label>
+          <select id="plMode" onchange="window.planModeChange()">
+            <option value="day">Дневная смена 08:00–20:00 · план</option>
+            <option value="night">Ночная смена 20:00–08:00 · план</option>
             <option value="fact">Факт (вторая группа)</option>
           </select>
         </div>
         <div class="toolbar-actions" style="align-self:flex-end;">
-          <button type="button" class="btn-primary" onclick="window.planAddRow()">+ Добавить строку плана</button>
+          <button type="button" class="btn-primary" onclick="window.planAddRow()">+ Добавить заявку</button>
           <button type="button" class="secondary" onclick="window.planLoad()">↻ Обновить</button>
         </div>
       </div>
@@ -545,6 +546,6 @@
 
 
 <dialog id="versions" aria-label="История изменений"></dialog>
-<script type="module" src="/js/journal.js?v=32"></script>
+<script type="module" src="/js/journal.js?v=33"></script>
 </body>
 </html>
