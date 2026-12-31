@@ -105,14 +105,24 @@ def init_db():
                 conn.execute(CreateIndex(index, if_not_exists=True))
 
 
+def _condition_value(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
 def conditions(t, query):
     for key, value in query.items():
         col = t.c._id if key == "_id" else t.c.data[key].as_string()
         if isinstance(value, dict):
             if "$ne" in value:
-                yield col != value["$ne"]
+                yield col != _condition_value(value["$ne"])
             elif "$gt" in value:
-                yield col > value["$gt"].isoformat()
+                yield col > _condition_value(value["$gt"])
+            elif "$lt" in value:
+                yield col < _condition_value(value["$lt"])
             elif "$in" in value:
                 yield func.coalesce(col, "Восточная").in_(value["$in"])
             else:
@@ -120,7 +130,7 @@ def conditions(t, query):
         elif isinstance(value, bool):
             yield t.c.data[key].as_boolean() == value
         else:
-            yield col == value
+            yield col == _condition_value(value)
 
 
 @dataclass
@@ -231,6 +241,12 @@ class Collection:
         return await asyncio.to_thread(remove)
 
     delete_one = delete_many  # callers use unique keys only
+
+    def delete_many_sync(self, query):
+        """Синхронная версия delete_many для фоновой очистки (без event loop)."""
+        t = self.table
+        with engine.begin() as conn:
+            return conn.execute(t.delete().where(*conditions(t, query))).rowcount
 
 
 users_collection = Collection(users)

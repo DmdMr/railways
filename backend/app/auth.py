@@ -1,7 +1,9 @@
 import asyncio
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+import time
+from collections import defaultdict, deque
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -31,6 +33,29 @@ PASSWORD_HASH_SCHEME = os.getenv("PASSWORD_HASH_SCHEME", "pbkdf2_sha256")
 PASSWORD_HASH_ROUNDS = int(os.getenv("PASSWORD_HASH_ROUNDS", "390000"))
 BOOTSTRAP_ADMIN_USERNAME = os.getenv("BOOTSTRAP_ADMIN_USERNAME")
 BOOTSTRAP_ADMIN_PASSWORD = os.getenv("BOOTSTRAP_ADMIN_PASSWORD")
+
+# Часовой пояс приложения: смены считаются по местному времени (Екатеринбург по умолчанию).
+APP_TIMEZONE_NAME = os.getenv("APP_TIMEZONE", "Asia/Yekaterinburg")
+try:  # Python >= 3.9
+    APP_TZ = timezone.utc if APP_TIMEZONE_NAME.upper() == "UTC" else __import__(
+        "zoneinfo", fromlist=["ZoneInfo"]
+    ).ZoneInfo(APP_TIMEZONE_NAME)
+except Exception:  # noqa: BLE001 — fallback для систем без tzdata
+    APP_TZ = timezone(timedelta(hours=5))
+
+
+def app_now() -> datetime:
+    return datetime.now(APP_TZ)
+
+
+def app_today() -> date:
+    return app_now().date()
+
+
+def editable_work_dates() -> set[str]:
+    """Даты, которые редактор может менять: сегодня и вчера по местному времени."""
+    today = app_today()
+    return {(today - timedelta(days=offset)).isoformat() for offset in (0, 1)}
 
 
 USER_ROLE_EDITOR = "editor"
@@ -236,3 +261,53 @@ def clear_session_cookie(response: Response):
         secure=COOKIE_SECURE,
         samesite=COOKIE_SAMESITE,
     )
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting для входа (защита от перебора паролей) и чистка сессий
+# ---------------------------------------------------------------------------
+
+LOGIN_RATE_LIMIT_ATTEMPTS = int(os.getenv("LOGIN_RATE_LIMIT_ATTEMPTS", "10"))
+LOGIN_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("LOGIN_RATE_LIMIT_WINDOW_SECONDS", "60"))
+
+_login_attempts: dict[str, deque] = defaultdict(deque)
+_last_expired_purge = 0.0
+
+
+def _purge_expired_sessions() -> None:
+    """Удаляет просроченные сессии (не чаще раза в минуту)."""
+    global _last_expired_purge
+    now = time.monotonic()
+    if now - _last_expired_purge < 60:
+        return
+    _last_expired_purge = now
+    try:
+        sessions_collection.delete_many_sync(
+            {"expires_at": {"$lt": utc_now()}}
+        )
+    except Exception:  # noqa: BLE001 — фоновая очистка не должна ломать вход
+        pass
+
+
+def check_login_rate_limit(client_ip: str) -> None:
+    """Поднимает api_error(429), если слишком много неудачных попыток входа."""
+    if LOGIN_RATE_LIMIT_ATTEMPTS <= 0:
+        return
+    now = time.monotonic()
+    window_start = now - LOGIN_RATE_LIMIT_WINDOW_SECONDS
+    attempts = _login_attempts[client_ip]
+    while attempts and attempts[0] < window_start:
+        attempts.popleft()
+    if len(attempts) >= LOGIN_RATE_LIMIT_ATTEMPTS:
+        raise api_error(429, "RATE_LIMITED", "Слишком много попыток входа. Повторите позже.")
+
+
+def note_failed_login(client_ip: str) -> None:
+    if LOGIN_RATE_LIMIT_ATTEMPTS <= 0:
+        return
+    _login_attempts[client_ip].append(time.monotonic())
+    _purge_expired_sessions()
+
+
+def reset_login_attempts(client_ip: str) -> None:
+    _login_attempts.pop(client_ip, None)

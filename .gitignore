@@ -1,8 +1,1 @@
-.env
-.venv/
-__pycache__/
-*.pyc
-*.db*
-*.log
-.ruff_cache/
-backend/app/data/
+.DS_Store
