@@ -1269,3 +1269,54 @@ select option {
   background: var(--line-soft);
   color: var(--muted);
 }
+
+/* ---------- ФОРМА ПЛАНА ЦЕХОВ (СОБРАНИЕ) ---------- */
+.plan-groups { display: flex; flex-direction: column; gap: 12px; }
+
+.plan-ws-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md, 10px);
+  overflow: hidden;
+}
+
+.plan-ws-head {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 8px 12px;
+  background: rgba(var(--accent-rgb), 0.08);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.plan-rows { display: flex; flex-direction: column; }
+
+.plan-row {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft, var(--line));
+  font-size: 13px;
+}
+.plan-row:last-child { border-bottom: none; }
+.plan-row-fact { background: rgba(var(--accent-rgb), 0.03); }
+.plan-row-main { flex: 1; min-width: 0; }
+.plan-row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+.plan-badge {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+  border: 1px solid transparent; white-space: nowrap;
+}
+.plan-badge.b-plan  { background: rgba(var(--accent-rgb), 0.14); color: var(--accent); }
+.plan-badge.b-proc  { background: rgba(227,176,75,0.16); color: #e3b04b; }
+.plan-badge.b-done  { background: rgba(var(--gain-rgb), 0.16); color: var(--gain); }
+.plan-badge.b-moved { background: var(--line-soft, rgba(128,128,128,.2)); color: var(--muted); }
+
+.plan-row .fld {
+  display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted);
+}
+.plan-row .fld input, .plan-row .fld select { font-size: 13px; padding: 5px 8px; }
+
+button.danger.sm { padding: 4px 8px; }
+
+@media (max-width: 720px) {
+  .plan-row { flex-direction: column; }
+  .plan-row-actions { justify-content: flex-start; }
+}

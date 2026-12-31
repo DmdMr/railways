@@ -72,6 +72,7 @@ sessions = table("sessions")
 settings = table("app_settings")
 activity = table("activity_logs")
 journal = table("wagon_journal")
+plan_requests = table("wagon_plan_requests")
 audit = table("wagon_events")
 versions = table("wagon_versions")
 Index(
@@ -88,6 +89,11 @@ Index(
     journal.c.data["work_date"].as_string(),
 )
 Index("ix_events_time", audit.c.data["created_at"].as_string())
+Index(
+    "ix_plan_station_date",
+    plan_requests.c.data["station"].as_string(),
+    plan_requests.c.data["work_date"].as_string(),
+)
 
 
 def init_db():
@@ -254,7 +260,34 @@ sessions_collection = Collection(sessions)
 app_settings_collection = Collection(settings)
 activity_logs_collection = Collection(activity)
 wagon_journal_collection = Collection(journal)
+plan_requests_collection = Collection(plan_requests)
 events = Collection(audit)
+
+
+def change_plan_request(existing, revision, fields, actor, action):
+    """Обновление/удаление заявки плана версий не требует: история в самой заявке."""
+    uid = existing["_id"]
+    condition = (
+        plan_requests.c._id == uid,
+        func.coalesce(plan_requests.c.data["revision"].as_string(), "0") == revision,
+    )
+    with engine.begin() as conn:
+        if fields is None:
+            stmt = plan_requests.delete()
+        else:
+            fields.pop("_id", None)
+            fields["revision"] = uuid.uuid4().hex
+            history_items = list(existing.get("history", []))
+            history_items.append(
+                {
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "actor": actor,
+                    "action": action,
+                }
+            )
+            fields["history"] = history_items[-50:]
+            stmt = plan_requests.update().values(data=fields)
+        return conn.execute(stmt.where(*condition)).rowcount == 1
 
 
 def snapshot(uid, data, actor, action):

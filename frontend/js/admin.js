@@ -81,8 +81,11 @@ export async function loadUsersList() {
       <div style="display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap;">
         <input id="newUserLogin" placeholder="Логин" style="max-width:170px;" />
         <input id="newUserPass" type="password" placeholder="Пароль (мин. 8 симв.)" style="max-width:190px;" />
-        <select id="newUserRole" style="max-width:190px;">
-          <option value="editor">Пользователь (editor)</option>
+        <select id="newUserRole" style="max-width:220px;">
+          <option value="editor">Диспетчер журнала (editor)</option>
+          <option value="planner">План цехов (planner)</option>
+          <option value="factor">Ввод факта (factor)</option>
+          <option value="viewer">Только просмотр (viewer)</option>
           <option value="admin">Администратор (admin)</option>
         </select>
         <button class="btn-primary" onclick="adminCreateUser()">+ Создать пользователя</button>
@@ -112,7 +115,13 @@ export async function loadUsersList() {
               return `
                 <tr>
                   <td><b>${u.username}</b></td>
-                  <td><span class="muted">${u.role}</span></td>
+                  <td>
+                    ${isAdm ? `<span class="muted">${u.role}</span>` : `
+                    <select id="role_${uid}" style="padding:4px 6px; font-size:12px; border-radius:5px;">
+                      ${["editor","planner","factor","viewer"].map(r => `<option value="${r}"${u.role === r ? " selected" : ""}>${r}</option>`).join("")}
+                    </select>
+                    <button class="sm secondary" onclick="adminSaveUserRole('${uid}')" title="Сохранить роль">✔</button>`}
+                  </td>
                   ${stationNames.map(st => {
                     if (isAdm) return `<td><span class="bg-green" style="padding:3px 8px; border-radius:4px;">Полный</span></td>`;
                     const val = stPerms[st] || "none";
@@ -171,6 +180,17 @@ window.adminCreateUser = async () => {
   if (!username || !password) return alert("Введите логин и пароль!");
   try {
     await api("/api/users", { method: "POST", body: JSON.stringify({ username, password, role }) });
+    await loadUsersList();
+  } catch (e) {
+    alert(e.message);
+  }
+};
+
+window.adminSaveUserRole = async (userId) => {
+  const sel = document.getElementById(`role_${userId}`);
+  if (!sel) return;
+  try {
+    await api(`/api/users/${userId}`, { method: "PATCH", body: JSON.stringify({ role: sel.value }) });
     await loadUsersList();
   } catch (e) {
     alert(e.message);

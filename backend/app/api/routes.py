@@ -1,5 +1,6 @@
 import asyncio
 import os
+import secrets as secrets_module
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -10,6 +11,7 @@ from backend.app.api.errors import api_error, error_payload
 from backend.app.auth import (
     USER_ROLE_ADMIN,
     USER_ROLE_EDITOR,
+    VALID_ROLES,
     check_login_rate_limit,
     clear_session_cookie,
     create_session,
@@ -186,7 +188,7 @@ async def register(
         raise HTTPException(
             status_code=400, detail="Пароль должен содержать минимум 6 символов"
         )
-    if role not in {USER_ROLE_EDITOR, USER_ROLE_ADMIN}:
+    if role not in VALID_ROLES:
         raise HTTPException(status_code=400, detail="Недопустимая роль пользователя")
 
     username_lower = username.lower()
@@ -197,7 +199,7 @@ async def register(
         )
 
     now = datetime.now(timezone.utc)
-    user_id = __import__("secrets").token_hex(12)
+    user_id = secrets_module.token_hex(12)
     await users_collection.insert_one(
         {
             "_id": user_id,
@@ -252,7 +254,7 @@ async def login(request: Request, payload: AuthCredentials, response: Response):
     reset_login_attempts(ip)
 
     role = user.get("role", USER_ROLE_EDITOR)
-    if role not in {USER_ROLE_EDITOR, USER_ROLE_ADMIN}:
+    if role not in VALID_ROLES:
         role = USER_ROLE_EDITOR
         await users_collection.update_one(
             {"_id": user["_id"]},
@@ -343,7 +345,7 @@ async def update_user(
 
     if payload.role is not None:
         role = payload.role.strip().lower()
-        if role not in {USER_ROLE_EDITOR, USER_ROLE_ADMIN}:
+        if role not in VALID_ROLES:
             raise HTTPException(
                 status_code=400, detail="Недопустимая роль пользователя"
             )
