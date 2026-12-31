@@ -7,6 +7,7 @@ import { attachPicker, setPickerValue, getPickerValue } from "./datetime_picker.
 import { initAnalytics } from "./analytics.js";
 
 import { initFeedback, loadFeedback, setFeedbackStation } from "./feedback.js";
+import { initPlan, planFillStations, planSyncControls } from "./plan.js?v=32";
 
 function applyTheme(theme) {
   const isLight = theme === "light";
@@ -127,13 +128,16 @@ window.selectStation = (st) => {
 
 window.switchTab = (tab) => {
   document.getElementById("viewJournal").classList.toggle("hidden", tab !== "journal");
+  document.getElementById("viewPlan").classList.toggle("hidden", tab !== "plan");
   document.getElementById("viewAnalytics").classList.toggle("hidden", tab !== "analytics");
   document.getElementById("viewAdmin").classList.toggle("hidden", tab !== "admin");
   document.getElementById("viewFeedback").classList.toggle("hidden", tab !== "feedback");
   document.getElementById("tabBtnJournal").className = tab === "journal" ? "" : "secondary";
+  document.getElementById("tabBtnPlan").className = tab === "plan" ? "" : "secondary";
   document.getElementById("tabBtnAnalytics").className = tab === "analytics" ? "" : "secondary";
   document.getElementById("tabBtnAdmin").className = tab === "admin" ? "" : "secondary";
   document.getElementById("tabBtnFeedback").className = tab === "feedback" ? "" : "secondary";
+  if (tab === "plan") { planSyncControls(); }
   if (tab === "analytics") initAnalytics(getAllowedStations(), CURRENT_USER.role === "admin" || CURRENT_USER.permissions?.can_export);
   if (tab === "feedback") loadFeedback();
 };
@@ -171,6 +175,17 @@ async function init() {
     if (CURRENT_USER.role === "admin") {
       document.getElementById("tabBtnAdmin").classList.remove("hidden");
     }
+
+    const canSeePlan = ["planner", "factor"].includes(CURRENT_USER.role)
+      || getAllowedStations().some(st => canEditStation(st));
+    if (canSeePlan) {
+      document.getElementById("tabBtnPlan")?.classList.remove("hidden");
+    }
+    initPlan({
+      api, getRefs: () => REFS, getUser: () => CURRENT_USER,
+      getStation: () => CURRENT_STATION, canEditStation,
+      reloadJournal: () => { if (!document.getElementById("viewJournal").classList.contains("hidden")) loadPage(false, true); },
+    });
 
     const canSeeAnalytics = CURRENT_USER.role === "admin" || !!CURRENT_USER.permissions?.can_view_analytics;
     if (canSeeAnalytics) {
@@ -241,6 +256,7 @@ async function loadAll() {
   REFS = await api("/api/wagon/refs");
   renderStationTabs();
   populateStaticSelects();
+  planFillStations(getAllowedStations());
   await watch(CURRENT_STATION, refreshLive, loadPage);
 }
 
