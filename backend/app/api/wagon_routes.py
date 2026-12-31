@@ -327,6 +327,8 @@ DEFAULT_REFS = {
         "ДМ",
         "Хоппер",
     ],
+    # Универсальный справочник качества состава; позже станет зависимым от рода ПС
+    "quality_options": ["70 тонн", "75 тонн", "69 тонн", "66 тонн", "Другое"],
 }
 
 
@@ -629,6 +631,9 @@ async def get_references(user=Depends(require_current_user)):
         "stations": doc.get("stations", DEFAULT_REFS["stations"]),
         "reasons": doc.get("reasons", DEFAULT_REFS["reasons"]),
         "wagon_types": doc.get("wagon_types", DEFAULT_REFS["wagon_types"]),
+        "quality_options": doc.get(
+            "quality_options", DEFAULT_REFS["quality_options"]
+        ),
     }
 
 
@@ -636,6 +641,7 @@ async def get_references(user=Depends(require_current_user)):
 async def update_references(
     payload: dict, request: Request, admin=Depends(require_admin_user)
 ):
+    doc = await app_settings_collection.find_one({"_id": "wagon_refs"}) or {}
     await app_settings_collection.update_one(
         {"_id": "wagon_refs"},
         {
@@ -643,6 +649,10 @@ async def update_references(
                 "stations": payload.get("stations", {}),
                 "reasons": payload.get("reasons", []),
                 "wagon_types": payload.get("wagon_types", []),
+                "quality_options": payload.get(
+                    "quality_options",
+                    doc.get("quality_options", DEFAULT_REFS["quality_options"]),
+                ),
             }
         },
     )

@@ -61,7 +61,22 @@ def editable_work_dates() -> set[str]:
 USER_ROLE_EDITOR = "editor"
 USER_ROLE_ADMIN = "admin"
 USER_ROLE_VIEWER = "viewer"
-UserRole = Literal["viewer", "editor", "admin"]
+# Новые роли: планировщик (заполняет план на собрании) и фактовик (вносит факт).
+USER_ROLE_PLANNER = "planner"
+USER_ROLE_FACTOR = "factor"
+UserRole = Literal["viewer", "editor", "planner", "factor", "admin"]
+
+VALID_ROLES = {USER_ROLE_VIEWER, USER_ROLE_EDITOR, USER_ROLE_PLANNER,
+               USER_ROLE_FACTOR, USER_ROLE_ADMIN}
+
+# Роли, которым разрешена запись в журнал (как раньше — editor/admin, плюс новые)
+WRITER_ROLES = (USER_ROLE_EDITOR, USER_ROLE_ADMIN, USER_ROLE_PLANNER, USER_ROLE_FACTOR)
+# Роли, которые могут создавать заявки плана
+PLAN_ROLES = (USER_ROLE_PLANNER, USER_ROLE_EDITOR, USER_ROLE_ADMIN)
+
+
+def is_writer_role(role: str) -> bool:
+    return role in WRITER_ROLES
 
 PASSWORD_CONTEXT = CryptContext(
     schemes=[PASSWORD_HASH_SCHEME],
@@ -190,7 +205,8 @@ def require_role(*roles: UserRole):
 
 
 require_admin_user = require_role(USER_ROLE_ADMIN)
-require_editor_user = require_role(USER_ROLE_EDITOR, USER_ROLE_ADMIN)
+require_editor_user = require_role(*WRITER_ROLES)
+require_plan_user = require_role(*PLAN_ROLES)
 
 
 async def bootstrap_first_admin():

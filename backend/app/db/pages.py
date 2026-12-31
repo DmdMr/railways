@@ -10,10 +10,11 @@ from sqlalchemy import Date, String, column, func, select, tuple_
 from .database import engine, journal
 
 
-def query_entries(allowed, station, since, until, filters=None):
+def query_entries(allowed, station, since, until, filters=None, table=None):
     pg = engine.dialect.name == "postgresql"
-    data = journal.c.data
-    if pg:
+    model = table if table is not None else journal
+    data = model.c.data
+    if pg and model is journal:
         site = column("station_name", String)
         day = column("shift_day", Date)
         start = column("started", String)
@@ -21,10 +22,10 @@ def query_entries(allowed, station, since, until, filters=None):
         site = func.coalesce(data["station"].as_string(), "Восточная")
         day = data["work_date"].as_string()
         start = func.coalesce(data["start_at"].as_string(), "")
-    uid = journal.c._id
+    uid = model.c._id
     stmt = select(uid, data, day, start).execution_options(journal_operation="journal")
     if allowed is not None:
-        stmt = stmt.where(site.in_(allowed))
+        stmt = stmt.where(site.in_(allowed if allowed else ["__none__"]))
     if station is not None:
         stmt = stmt.where(site == station)
     if since:
